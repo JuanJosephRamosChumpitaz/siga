@@ -18,7 +18,7 @@ jobs:
         ports:
           - 3306:3306
         options: >-
-          --health-cmd="mysqladmin ping"
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
           --health-interval=10s
           --health-timeout=5s
           --health-retries=5
@@ -41,19 +41,21 @@ jobs:
       - name: Iniciar Backend Spring Boot en segundo plano
         working-directory: ./backend
         env:
-          SPRING_DATASOURCE_URL: jdbc:mysql://localhost:3306/siga_test?useSSL=false&allowPublicKeyRetrieval=true
+          SPRING_DATASOURCE_URL: jdbc:mysql://127.0.0.1:3306/siga_test?useSSL=false&allowPublicKeyRetrieval=true
           SPRING_DATASOURCE_USERNAME: root
           SPRING_DATASOURCE_PASSWORD: root
+          JWT_SECRET: secreto-de-prueba-para-ci-secreto-de-prueba-123456
         run: |
+          chmod +x mvnw
           ./mvnw spring-boot:run &
-          npx wait-on http://localhost:8080/actuator/health --timeout 60000 || sleep 25
+          npx -y wait-on http://localhost:8080/actuator/health --timeout 60000 || sleep 25
 
       - name: Instalar y arrancar Frontend en segundo plano
         working-directory: ./frontend
         run: |
           npm ci
           npm run dev -- --port 5173 &
-          npx wait-on http://localhost:5173 --timeout 30000
+          npx -y wait-on http://localhost:5173 --timeout 30000
 
       - name: Instalar Playwright y ejecutar Plan de Caja Negra
         working-directory: ./e2e
