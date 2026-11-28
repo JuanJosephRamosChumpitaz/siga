@@ -2,8 +2,15 @@ import api from './api';
 
 export const reporteService = {
     // Dashboard
-    obtenerDashboard: async () => {
-        const { data } = await api.get('/dashboard/resumen');
+    obtenerDashboard: async (filtros = {}) => {
+        const params = {};
+        if (filtros.desde) params.desde = filtros.desde;
+        if (filtros.hasta) params.hasta = filtros.hasta;
+        if (filtros.turno && filtros.turno !== 'TODOS') params.turno = filtros.turno;
+        if (filtros.codigoCuenta && filtros.codigoCuenta !== 'TODAS') params.codigoCuenta = filtros.codigoCuenta;
+        if (filtros.tipoMovimiento && filtros.tipoMovimiento !== 'TODOS') params.tipoMovimiento = filtros.tipoMovimiento;
+        if (filtros.diasVencimiento) params.diasVencimiento = filtros.diasVencimiento;
+        const { data } = await api.get('/dashboard/resumen', { params });
         return data;
     },
 

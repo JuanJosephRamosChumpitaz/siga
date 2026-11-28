@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FileInput,
   Layers,
@@ -11,28 +11,55 @@ import {
   Eye,
   X,
   CalendarClock,
+  Search,
 } from 'lucide-react';
 import { entradaService } from '../services/entradaService';
 import { catalogoService } from '../services/catalogoService';
 import { usePaginacion } from '../hooks/usepaginacion';
 import Paginacion from '../components/ui/paginacion';
 
-const CABECERA_INICIAL = {
-  numeroNea: '',
-  fechaEmision: new Date().toISOString().slice(0, 10),
-  idProveedor: '',
-  procedencia: '',
-  destino: 'IESTP "CAÑETE"',
-  referencia: '',
-  modalidad: '',
-  observaciones: '',
-};
+function obtenerFechaHoraLocal() {
+  const ahora = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return {
+    fecha: `${ahora.getFullYear()}-${pad(ahora.getMonth() + 1)}-${pad(ahora.getDate())}`,
+    hora: `${pad(ahora.getHours())}:${pad(ahora.getMinutes())}`,
+  };
+}
+
+function crearCabeceraInicial() {
+  const { fecha, hora } = obtenerFechaHoraLocal();
+  return {
+    numeroNea: '',
+    fechaEmision: fecha,
+    horaEmision: hora,
+    idProveedor: '',
+    procedencia: '',
+    destino: 'IESTP "CAÑETE"',
+    referencia: '',
+    modalidad: '',
+    observaciones: '',
+  };
+}
 
 function formatearFecha(iso) {
   if (!iso) return '—';
   const fecha = new Date(iso);
   if (Number.isNaN(fecha.getTime())) return iso;
   return fecha.toLocaleDateString('es-PE', { day: '2-digit', month: '2-digit', year: 'numeric' });
+}
+
+function formatearFechaHora(iso) {
+  if (!iso) return '—';
+  const fecha = new Date(iso);
+  if (Number.isNaN(fecha.getTime())) return iso;
+  return fecha.toLocaleString('es-PE', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 function obtenerEstadoVencimiento(lote) {
@@ -66,12 +93,18 @@ export default function MovimientosView() {
   const [mensaje, setMensaje] = useState('');
 
   // Formulario NEA
-  const [cabecera, setCabecera] = useState(CABECERA_INICIAL);
+  const [cabecera, setCabecera] = useState(() => crearCabeceraInicial());
   const [items, setItems] = useState([]);
-  const [productoSeleccionado, setProductoSeleccionado] = useState('');
   const [codigoEscaner, setCodigoEscaner] = useState('');
 
-  // Filtros de Lotes
+  // Buscador predictivo de bienes (evita desbordamiento de <select>)
+  const [busquedaProducto, setBusquedaProducto] = useState('');
+  const [mostrarSugerencias, setMostrarSugerencias] = useState(false);
+  const buscadorRef = useRef(null);
+
+  // Filtros de Historial NEA y Lotes
+  const [filtroNea, setFiltroNea] = useState('');
+  const [filtroLote, setFiltroLote] = useState('');
   const [soloConStock, setSoloConStock] = useState(true);
   const [soloPorVencer, setSoloPorVencer] = useState(false);
 
@@ -103,11 +136,35 @@ export default function MovimientosView() {
     cargarTodo();
   }, []);
 
+  useEffect(() => {
+    const manejarClickFuera = (event) => {
+      if (buscadorRef.current && !buscadorRef.current.contains(event.target)) {
+        setMostrarSugerencias(false);
+      }
+    };
+    document.addEventListener('mousedown', manejarClickFuera);
+    return () => document.removeEventListener('mousedown', manejarClickFuera);
+  }, []);
+
   const notificar = (texto) => {
     setMensaje(texto);
     setError('');
     setTimeout(() => setMensaje(''), 4500);
   };
+
+  const sugerenciasProductos = useMemo(() => {
+    const q = busquedaProducto.trim().toLowerCase();
+    const filtrados = q
+        ? productos.filter(
+            (p) =>
+                (p.nombre || '').toLowerCase().includes(q) ||
+                (p.codigoInterno || '').toLowerCase().includes(q) ||
+                (p.codigoBarra || '').toLowerCase().includes(q) ||
+                (p.codigoCuenta || '').toLowerCase().includes(q)
+        )
+        : productos;
+    return filtrados.slice(0, 12);
+  }, [productos, busquedaProducto]);
 
   const agregarProductoALista = (prod) => {
     if (!prod) return;
@@ -136,11 +193,10 @@ export default function MovimientosView() {
     });
   };
 
-  const handleAgregarManual = () => {
-    if (!productoSeleccionado) return;
-    const prod = productos.find((p) => p.idProducto === Number(productoSeleccionado));
+  const seleccionarDesdeBuscador = (prod) => {
     agregarProductoALista(prod);
-    setProductoSeleccionado('');
+    setBusquedaProducto('');
+    setMostrarSugerencias(false);
   };
 
   const handleEscaner = async (e) => {
@@ -197,9 +253,10 @@ export default function MovimientosView() {
 
     setGuardando(true);
     try {
+      const horaFinal = cabecera.horaEmision || obtenerFechaHoraLocal().hora;
       const payload = {
         numeroNea: cabecera.numeroNea.trim() || null,
-        fechaEmision: cabecera.fechaEmision ? `${cabecera.fechaEmision}T09:00:00` : null,
+        fechaEmision: cabecera.fechaEmision ? `${cabecera.fechaEmision}T${horaFinal}:00` : null,
         idProveedor: cabecera.idProveedor ? Number(cabecera.idProveedor) : null,
         procedencia: cabecera.procedencia.trim(),
         destino: cabecera.destino.trim() || 'IESTP "CAÑETE"',
@@ -216,7 +273,7 @@ export default function MovimientosView() {
 
       const creada = await entradaService.registrarNotaEntrada(payload);
       notificar(`Nota de Entrada ${creada.numeroNea} registrada. Stock y Kardex actualizados.`);
-      setCabecera(CABECERA_INICIAL);
+      setCabecera(crearCabeceraInicial());
       setItems([]);
       setNeaActiva(creada);
       await cargarTodo();
@@ -346,24 +403,47 @@ export default function MovimientosView() {
       0
   );
 
-  const lotesFiltrados = lotes.filter((l) => {
-    if (soloConStock && Number(l.cantidadRestante) <= 0) return false;
-    if (soloPorVencer) {
-      if (!l.perecible || !l.fechaVencimiento) return false;
-      const hoy = new Date();
-      hoy.setHours(0, 0, 0, 0);
-      const vence = new Date(`${l.fechaVencimiento}T00:00:00`);
-      const diffDias = Math.ceil((vence - hoy) / (1000 * 60 * 60 * 24));
-      if (diffDias > 30) return false;
-    }
-    return true;
-  });
+  const notasFiltradas = useMemo(() => {
+    const q = filtroNea.trim().toLowerCase();
+    if (!q) return notas;
+    return notas.filter(
+        (n) =>
+            (n.numeroNea || '').toLowerCase().includes(q) ||
+            (n.procedencia || '').toLowerCase().includes(q) ||
+            (n.referencia || '').toLowerCase().includes(q) ||
+            (n.modalidad || '').toLowerCase().includes(q)
+    );
+  }, [notas, filtroNea]);
 
-  const pagNotas = usePaginacion(notas, 10);
+  const lotesFiltrados = useMemo(() => {
+    const q = filtroLote.trim().toLowerCase();
+    return lotes.filter((l) => {
+      if (soloConStock && Number(l.cantidadRestante) <= 0) return false;
+      if (soloPorVencer) {
+        if (!l.perecible || !l.fechaVencimiento) return false;
+        const hoy = new Date();
+        hoy.setHours(0, 0, 0, 0);
+        const vence = new Date(`${l.fechaVencimiento}T00:00:00`);
+        const diffDias = Math.ceil((vence - hoy) / (1000 * 60 * 60 * 24));
+        if (diffDias > 30) return false;
+      }
+      if (!q) return true;
+      return (
+          (l.nombreProducto || '').toLowerCase().includes(q) ||
+          (l.codigoInterno || '').toLowerCase().includes(q) ||
+          (l.numeroNea || '').toLowerCase().includes(q) ||
+          (l.documentoSustento || '').toLowerCase().includes(q) ||
+          (l.proveedor || '').toLowerCase().includes(q) ||
+          String(l.idLote).includes(q)
+      );
+    });
+  }, [lotes, soloConStock, soloPorVencer, filtroLote]);
+
+  const pagNotas = usePaginacion(notasFiltradas, 10);
   const pagLotes = usePaginacion(lotesFiltrados, 10);
 
   return (
-      <div className="space-y-6">
+      <div className="space-y-6 min-w-0">
         <div>
           <h2 className="text-3xl font-bold text-[#064c32]">Entradas a Almacén (NEA) y Lotes</h2>
           <p className="text-base text-slate-600 mt-1">
@@ -422,10 +502,10 @@ export default function MovimientosView() {
             <>
               {/* TAB 1: NOTAS DE ENTRADA */}
               {tab === 'entradas' && (
-                  <div className="space-y-8">
+                  <div className="space-y-8 min-w-0">
                     <form
                         onSubmit={registrarNea}
-                        className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-6"
+                        className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-6 min-w-0"
                     >
                       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2 border-b border-slate-200 pb-4">
                         <div>
@@ -442,32 +522,44 @@ export default function MovimientosView() {
 
                       {/* Datos de cabecera */}
                       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-                        <div>
+                        <div className="min-w-0">
                           <label className="block text-base font-medium text-slate-700 mb-1">Nº NEA (Opcional)</label>
                           <input
                               type="text"
                               placeholder="Auto (NEA-001-2026)"
                               value={cabecera.numeroNea}
                               onChange={(e) => setCabecera({ ...cabecera, numeroNea: e.target.value })}
-                              className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base font-mono"
+                              className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base font-mono focus:outline-none focus:ring-2 focus:ring-[#064c32]"
                           />
                         </div>
-                        <div>
-                          <label className="block text-base font-medium text-slate-700 mb-1">Fecha de Emisión *</label>
-                          <input
-                              type="date"
-                              required
-                              value={cabecera.fechaEmision}
-                              onChange={(e) => setCabecera({ ...cabecera, fechaEmision: e.target.value })}
-                              className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base"
-                          />
+                        <div className="min-w-0 grid grid-cols-5 gap-2">
+                          <div className="col-span-3 min-w-0">
+                            <label className="block text-base font-medium text-slate-700 mb-1">Fecha *</label>
+                            <input
+                                type="date"
+                                required
+                                value={cabecera.fechaEmision}
+                                onChange={(e) => setCabecera({ ...cabecera, fechaEmision: e.target.value })}
+                                className="w-full px-3 py-3 rounded-xl border border-slate-300 text-base focus:outline-none focus:ring-2 focus:ring-[#064c32]"
+                            />
+                          </div>
+                          <div className="col-span-2 min-w-0">
+                            <label className="block text-base font-medium text-slate-700 mb-1">Hora *</label>
+                            <input
+                                type="time"
+                                required
+                                value={cabecera.horaEmision}
+                                onChange={(e) => setCabecera({ ...cabecera, horaEmision: e.target.value })}
+                                className="w-full px-2.5 py-3 rounded-xl border border-slate-300 text-base focus:outline-none focus:ring-2 focus:ring-[#064c32]"
+                            />
+                          </div>
                         </div>
-                        <div>
+                        <div className="min-w-0">
                           <label className="block text-base font-medium text-slate-700 mb-1">Proveedor (Catálogo)</label>
                           <select
                               value={cabecera.idProveedor}
                               onChange={(e) => handleCambioProveedor(e.target.value)}
-                              className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base bg-white"
+                              className="w-full min-w-0 px-4 py-3 rounded-xl border border-slate-300 text-base bg-white focus:outline-none focus:ring-2 focus:ring-[#064c32]"
                           >
                             <option value="">Ninguno / Donación / Entidad externa</option>
                             {proveedores.map((p) => (
@@ -477,7 +569,7 @@ export default function MovimientosView() {
                             ))}
                           </select>
                         </div>
-                        <div>
+                        <div className="min-w-0">
                           <label className="block text-base font-medium text-slate-700 mb-1">Procedencia *</label>
                           <input
                               type="text"
@@ -485,57 +577,58 @@ export default function MovimientosView() {
                               placeholder="Ej. Proveedor o Municipalidad de Cañete"
                               value={cabecera.procedencia}
                               onChange={(e) => setCabecera({ ...cabecera, procedencia: e.target.value })}
-                              className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base"
+                              className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base focus:outline-none focus:ring-2 focus:ring-[#064c32]"
                           />
                         </div>
-                        <div>
+                        <div className="min-w-0">
                           <label className="block text-base font-medium text-slate-700 mb-1">Destino *</label>
                           <input
                               type="text"
                               required
                               value={cabecera.destino}
                               onChange={(e) => setCabecera({ ...cabecera, destino: e.target.value })}
-                              className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base"
+                              className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base focus:outline-none focus:ring-2 focus:ring-[#064c32]"
                           />
                         </div>
-                        <div>
+                        <div className="min-w-0">
                           <label className="block text-base font-medium text-slate-700 mb-1">Referencia / Doc. Sustento</label>
                           <input
                               type="text"
                               placeholder="Ej. Factura F001-230, O/C 045, Premio"
                               value={cabecera.referencia}
                               onChange={(e) => setCabecera({ ...cabecera, referencia: e.target.value })}
-                              className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base"
+                              className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base focus:outline-none focus:ring-2 focus:ring-[#064c32]"
                           />
                         </div>
-                        <div>
+                        <div className="min-w-0">
                           <label className="block text-base font-medium text-slate-700 mb-1">Modalidad</label>
                           <input
                               type="text"
                               placeholder="Ej. Compra Directa, Donación, Adjudicación"
                               value={cabecera.modalidad}
                               onChange={(e) => setCabecera({ ...cabecera, modalidad: e.target.value })}
-                              className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base"
+                              className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base focus:outline-none focus:ring-2 focus:ring-[#064c32]"
                           />
                         </div>
-                        <div>
+                        <div className="min-w-0">
                           <label className="block text-base font-medium text-slate-700 mb-1">Observaciones</label>
                           <input
                               type="text"
                               placeholder="Opcional"
                               value={cabecera.observaciones}
                               onChange={(e) => setCabecera({ ...cabecera, observaciones: e.target.value })}
-                              className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base"
+                              className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base focus:outline-none focus:ring-2 focus:ring-[#064c32]"
                           />
                         </div>
                       </div>
 
-                      {/* Selector de productos + Escáner USB */}
-                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                      {/* Selector de productos (Buscador predictivo + Escáner USB) */}
+                      <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 min-w-0">
                         <p className="text-base font-semibold text-slate-800">Agregar Bienes al Ingreso</p>
                         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                          <div className="flex gap-2">
-                            <div className="relative flex-1">
+                          {/* Escáner USB */}
+                          <div className="flex gap-2 min-w-0">
+                            <div className="relative flex-1 min-w-0">
                               <ScanBarcode className="w-5 h-5 text-[#064c32] absolute left-3.5 top-3.5" />
                               <input
                                   type="text"
@@ -545,38 +638,98 @@ export default function MovimientosView() {
                                   onKeyDown={(e) => {
                                     if (e.key === 'Enter') handleEscaner(e);
                                   }}
-                                  className="w-full pl-11 pr-4 py-3 rounded-xl border-2 border-emerald-700/40 bg-white text-base"
+                                  className="w-full pl-11 pr-4 py-3 rounded-xl border-2 border-emerald-700/40 bg-white text-base focus:outline-none focus:border-[#064c32]"
                               />
                             </div>
                             <button
                                 type="button"
                                 onClick={handleEscaner}
-                                className="px-4 py-3 rounded-xl bg-emerald-700 text-white text-base font-semibold hover:bg-emerald-800 cursor-pointer"
+                                className="shrink-0 px-4 py-3 rounded-xl bg-emerald-700 text-white text-base font-semibold hover:bg-emerald-800 cursor-pointer"
                             >
                               Añadir
                             </button>
                           </div>
 
-                          <div className="flex gap-2">
-                            <select
-                                value={productoSeleccionado}
-                                onChange={(e) => setProductoSeleccionado(e.target.value)}
-                                className="flex-1 px-4 py-3 rounded-xl border border-slate-300 bg-white text-base"
-                            >
-                              <option value="">O selecciona un bien manualmente...</option>
-                              {productos.map((p) => (
-                                  <option key={p.idProducto} value={p.idProducto}>
-                                    {p.codigoInterno} — {p.nombre} ({p.nombreUnidad})
-                                  </option>
-                              ))}
-                            </select>
-                            <button
-                                type="button"
-                                onClick={handleAgregarManual}
-                                className="inline-flex items-center gap-1.5 px-4 py-3 rounded-xl bg-[#064c32] text-white text-base font-semibold hover:bg-[#053b27] cursor-pointer"
-                            >
-                              <Plus className="w-5 h-5" /> Agregar
-                            </button>
+                          {/* Buscador predictivo de productos (reemplaza <select> desbordado) */}
+                          <div ref={buscadorRef} className="relative min-w-0">
+                            <div className="flex gap-2 min-w-0">
+                              <div className="relative flex-1 min-w-0">
+                                <Search className="w-5 h-5 text-slate-400 absolute left-3.5 top-3.5" />
+                                <input
+                                    type="text"
+                                    placeholder="Buscar bien por nombre, código o cuenta contable..."
+                                    value={busquedaProducto}
+                                    onFocus={() => setMostrarSugerencias(true)}
+                                    onChange={(e) => {
+                                      setBusquedaProducto(e.target.value);
+                                      setMostrarSugerencias(true);
+                                    }}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        if (sugerenciasProductos.length > 0) {
+                                          seleccionarDesdeBuscador(sugerenciasProductos[0]);
+                                        }
+                                      }
+                                    }}
+                                    className="w-full pl-11 pr-10 py-3 rounded-xl border border-slate-300 bg-white text-base focus:outline-none focus:ring-2 focus:ring-[#064c32]"
+                                />
+                                {busquedaProducto && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setBusquedaProducto('')}
+                                        className="absolute right-3 top-3.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                                        title="Limpiar búsqueda"
+                                    >
+                                      <X className="w-5 h-5" />
+                                    </button>
+                                )}
+                              </div>
+                              <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (sugerenciasProductos.length > 0) {
+                                      seleccionarDesdeBuscador(sugerenciasProductos[0]);
+                                    }
+                                  }}
+                                  className="shrink-0 inline-flex items-center gap-1.5 px-4 py-3 rounded-xl bg-[#064c32] text-white text-base font-semibold hover:bg-[#053b27] cursor-pointer"
+                              >
+                                <Plus className="w-5 h-5" /> Agregar
+                              </button>
+                            </div>
+
+                            {mostrarSugerencias && (
+                                <div className="absolute z-30 left-0 right-0 mt-1.5 bg-white rounded-xl border border-slate-200 shadow-xl max-h-72 overflow-y-auto divide-y divide-slate-100">
+                                  {sugerenciasProductos.length === 0 ? (
+                                      <div className="p-4 text-sm text-slate-500 text-center">
+                                        No se encontraron bienes activos con "{busquedaProducto}".
+                                      </div>
+                                  ) : (
+                                      sugerenciasProductos.map((p) => (
+                                          <button
+                                              key={p.idProducto}
+                                              type="button"
+                                              onClick={() => seleccionarDesdeBuscador(p)}
+                                              className="w-full text-left px-4 py-3 hover:bg-emerald-50 transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                                          >
+                                            <div className="min-w-0">
+                                              <div className="font-semibold text-slate-900 truncate">{p.nombre}</div>
+                                              <div className="text-xs text-slate-500 truncate">
+                                    <span className="font-mono font-bold text-[#064c32]">
+                                      {p.codigoInterno || `ID-${p.idProducto}`}
+                                    </span>{' '}
+                                                · Cta. {p.codigoCuenta || '—'} · {p.nombreUnidad}
+                                                {p.perecible ? ' · Perecible' : ''}
+                                              </div>
+                                            </div>
+                                            <span className="shrink-0 text-xs font-semibold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700">
+                                  Stock: {Number(p.stockGeneral).toFixed(2)}
+                                </span>
+                                          </button>
+                                      ))
+                                  )}
+                                </div>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -687,15 +840,28 @@ export default function MovimientosView() {
 
                     {/* Historial de NEAs */}
                     <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
-                      <div className="px-6 py-4 border-b border-slate-200">
+                      <div className="px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <h3 className="text-xl font-bold text-slate-900">Historial de Notas de Entrada</h3>
+                        <div className="relative w-full sm:w-80">
+                          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                          <input
+                              type="text"
+                              placeholder="Filtrar por Nº NEA, procedencia o referencia..."
+                              value={filtroNea}
+                              onChange={(e) => {
+                                setFiltroNea(e.target.value);
+                                pagNotas.reiniciarPagina();
+                              }}
+                              className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#064c32]"
+                          />
+                        </div>
                       </div>
                       <div className="overflow-x-auto">
                         <table className="w-full text-left border-collapse">
                           <thead>
                           <tr className="bg-[#064c32] text-white text-sm uppercase">
                             <th className="py-3.5 px-4">Nº NEA</th>
-                            <th className="py-3.5 px-4">Fecha</th>
+                            <th className="py-3.5 px-4">Fecha y Hora</th>
                             <th className="py-3.5 px-4">Procedencia / Referencia</th>
                             <th className="py-3.5 px-4">Ítems</th>
                             <th className="py-3.5 px-4 text-right">Total (S/)</th>
@@ -706,7 +872,9 @@ export default function MovimientosView() {
                           {pagNotas.itemsPaginados.length === 0 ? (
                               <tr>
                                 <td colSpan={6} className="py-8 text-center text-slate-500">
-                                  Aún no existen Notas de Entrada registradas.
+                                  {filtroNea.trim()
+                                      ? 'No hay Notas de Entrada que coincidan con el filtro.'
+                                      : 'Aún no existen Notas de Entrada registradas.'}
                                 </td>
                               </tr>
                           ) : (
@@ -715,7 +883,9 @@ export default function MovimientosView() {
                                     <td className="py-3.5 px-4 font-mono font-bold text-[#064c32] whitespace-nowrap">
                                       {n.numeroNea}
                                     </td>
-                                    <td className="py-3.5 px-4 whitespace-nowrap">{formatearFecha(n.fechaEmision)}</td>
+                                    <td className="py-3.5 px-4 whitespace-nowrap text-sm">
+                                      {formatearFechaHora(n.fechaEmision)}
+                                    </td>
                                     <td className="py-3.5 px-4">
                                       <div className="font-semibold">{n.procedencia}</div>
                                       <div className="text-sm text-slate-500">{n.referencia || n.modalidad || '—'}</div>
@@ -764,33 +934,49 @@ export default function MovimientosView() {
               {/* TAB 2: CONTROL DE LOTES Y VENCIMIENTOS */}
               {tab === 'lotes' && (
                   <div className="space-y-4">
-                    <div className="flex flex-wrap items-center gap-4 bg-white p-4 rounded-2xl border border-slate-200">
-                      <label className="flex items-center gap-2 text-base font-medium cursor-pointer">
+                    <div className="flex flex-col lg:flex-row lg:items-center gap-4 bg-white p-4 rounded-2xl border border-slate-200">
+                      <div className="relative flex-1 min-w-0">
+                        <Search className="w-5 h-5 text-slate-400 absolute left-3.5 top-3" />
                         <input
-                            type="checkbox"
-                            checked={soloConStock}
+                            type="text"
+                            placeholder="Buscar lote por producto, código interno, Nº NEA, proveedor o #lote..."
+                            value={filtroLote}
                             onChange={(e) => {
-                              setSoloConStock(e.target.checked);
+                              setFiltroLote(e.target.value);
                               pagLotes.reiniciarPagina();
                             }}
-                            className="w-5 h-5 accent-[#064c32]"
+                            className="w-full pl-11 pr-4 py-2.5 rounded-xl border border-slate-300 text-base focus:outline-none focus:ring-2 focus:ring-[#064c32]"
                         />
-                        Solo lotes con stock disponible
-                      </label>
+                      </div>
 
-                      <label className="flex items-center gap-2 text-base font-medium cursor-pointer text-amber-800">
-                        <input
-                            type="checkbox"
-                            checked={soloPorVencer}
-                            onChange={(e) => {
-                              setSoloPorVencer(e.target.checked);
-                              pagLotes.reiniciarPagina();
-                            }}
-                            className="w-5 h-5 accent-amber-600"
-                        />
-                        <CalendarClock className="w-5 h-5" />
-                        Solo vencidos o por vencer (≤ 30 días)
-                      </label>
+                      <div className="flex flex-wrap items-center gap-4 shrink-0">
+                        <label className="flex items-center gap-2 text-base font-medium cursor-pointer">
+                          <input
+                              type="checkbox"
+                              checked={soloConStock}
+                              onChange={(e) => {
+                                setSoloConStock(e.target.checked);
+                                pagLotes.reiniciarPagina();
+                              }}
+                              className="w-5 h-5 accent-[#064c32]"
+                          />
+                          Solo con stock
+                        </label>
+
+                        <label className="flex items-center gap-2 text-base font-medium cursor-pointer text-amber-800">
+                          <input
+                              type="checkbox"
+                              checked={soloPorVencer}
+                              onChange={(e) => {
+                                setSoloPorVencer(e.target.checked);
+                                pagLotes.reiniciarPagina();
+                              }}
+                              className="w-5 h-5 accent-amber-600"
+                          />
+                          <CalendarClock className="w-5 h-5" />
+                          Por vencer (≤ 30d)
+                        </label>
+                      </div>
                     </div>
 
                     <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
@@ -882,7 +1068,7 @@ export default function MovimientosView() {
                   <div>
                     <h3 className="text-2xl font-bold text-[#064c32]">Nota de Entrada Nº {neaActiva.numeroNea}</h3>
                     <p className="text-sm text-slate-500">
-                      Fecha: {formatearFecha(neaActiva.fechaEmision)} · Responsable: {neaActiva.responsableNombre}
+                      Fecha: {formatearFechaHora(neaActiva.fechaEmision)} · Responsable: {neaActiva.responsableNombre}
                     </p>
                   </div>
                   <button

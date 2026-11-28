@@ -22,6 +22,8 @@ public interface MovimientoKardexRepository extends JpaRepository<MovimientoKard
                                                        @Param("hasta") LocalDateTime hasta);
 
     @Query("SELECT m FROM MovimientoKardex m " +
+            "JOIN FETCH m.producto p " +
+            "LEFT JOIN FETCH p.idcategoria " +
             "LEFT JOIN FETCH m.area " +
             "LEFT JOIN FETCH m.pecosa " +
             "WHERE m.fecha BETWEEN :desde AND :hasta " +

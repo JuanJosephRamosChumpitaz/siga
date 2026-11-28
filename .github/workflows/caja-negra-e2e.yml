@@ -1,0 +1,72 @@
+name: Pruebas de Caja Negra (SIGA E2E)
+
+on:
+  workflow_dispatch: # Permite ejecutarlo manualmente desde la pestaña Actions
+  push:
+    branches: [ main ]
+
+jobs:
+  pruebas-caja-negra:
+    runs-on: ubuntu-latest
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: siga_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    steps:
+      - name: Clonar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Java 21 (Backend)
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Configurar Node.js 20 (Frontend y Playwright)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Iniciar Backend Spring Boot en segundo plano
+        working-directory: ./backend
+        env:
+          SPRING_DATASOURCE_URL: jdbc:mysql://localhost:3306/siga_test?useSSL=false&allowPublicKeyRetrieval=true
+          SPRING_DATASOURCE_USERNAME: root
+          SPRING_DATASOURCE_PASSWORD: root
+        run: |
+          ./mvnw spring-boot:run &
+          npx wait-on http://localhost:8080/actuator/health --timeout 60000 || sleep 25
+
+      - name: Instalar y arrancar Frontend en segundo plano
+        working-directory: ./frontend
+        run: |
+          npm ci
+          npm run dev -- --port 5173 &
+          npx wait-on http://localhost:5173 --timeout 30000
+
+      - name: Instalar Playwright y ejecutar Plan de Caja Negra
+        working-directory: ./e2e
+        run: |
+          npm init -y
+          npm install -D @playwright/test
+          npx playwright install chromium --with-deps
+          npx playwright test --reporter=html
+
+      - name: Subir evidencia de pruebas (Reporte HTML y capturas)
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reporte-caja-negra-siga
+          path: e2e/playwright-report/
+          retention-days: 15
