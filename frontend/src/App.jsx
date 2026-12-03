@@ -16,7 +16,7 @@ import KardexView from './pages/KardexView';
 import InventarioFisicoView from './pages/InventarioFisicoView';
 import ReportesView from './pages/ReportesView';
 import AuditoriaView from './pages/AuditoriaView';
-import TrazabilidadView from './pages/trazabilidadview';
+import TrazabilidadView from './pages/Trazabilidadview';
 
 export default function App() {
     return (
