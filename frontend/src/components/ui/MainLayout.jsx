@@ -1,3 +1,4 @@
+
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
     LayoutDashboard,
@@ -13,6 +14,7 @@ import {
     ShieldCheck,
     LogOut,
     UserCircle2,
+    Activity,
 } from 'lucide-react';
 import { useAuth } from '../../context/auth';
 
@@ -50,6 +52,12 @@ const MENU_SECCIONES = [
                 roles: ['ADMIN', 'ALMACENERO'],
             },
             {
+                to: '/trazabilidad',
+                label: 'Trazabilidad 360°',
+                icon: Activity,
+                roles: ['ADMIN', 'ALMACENERO', 'ABASTECIMIENTO'],
+            },
+            {
                 to: '/inventario-fisico',
                 label: 'Inventario Físico',
                 icon: ClipboardCheck,
@@ -64,7 +72,7 @@ const MENU_SECCIONES = [
                 to: '/productos',
                 label: 'Catálogo de Bienes',
                 icon: Package,
-                roles: ['ADMIN', 'ALMACENERO'],
+                roles: ['ADMIN', 'ALMACENERO', 'ABASTECIMIENTO'],
             },
             {
                 to: '/cuentas',
@@ -75,8 +83,9 @@ const MENU_SECCIONES = [
             {
                 to: '/catalogos',
                 label: 'Proveedores y Unidades',
+                labelAbastecimiento: 'Proveedores',
                 icon: FolderTree,
-                roles: ['ADMIN', 'ALMACENERO'],
+                roles: ['ADMIN', 'ALMACENERO', 'ABASTECIMIENTO'],
             },
         ],
     },
@@ -132,7 +141,10 @@ export default function MainLayout() {
 
                     <nav className="px-3 py-4 space-y-5 overflow-y-auto">
                         {MENU_SECCIONES.map((seccion) => {
-                            const visibles = seccion.items.filter((item) => item.roles.includes(rolActual));
+                            const visibles = seccion.items.filter((item) =>
+                                item.roles.includes(rolActual)
+                            );
+
                             if (visibles.length === 0) return null;
 
                             return (
@@ -143,6 +155,7 @@ export default function MainLayout() {
                                     <div className="space-y-1">
                                         {visibles.map((item) => {
                                             const Icon = item.icon;
+
                                             return (
                                                 <NavLink
                                                     key={item.to}
@@ -156,7 +169,11 @@ export default function MainLayout() {
                                                     }
                                                 >
                                                     <Icon className="w-5 h-5 shrink-0" />
-                                                    <span>{item.label}</span>
+                                                    <span>
+                                                        {rolActual === 'ABASTECIMIENTO' && item.labelAbastecimiento
+                                                            ? item.labelAbastecimiento
+                                                            : item.label}
+                                                    </span>
                                                 </NavLink>
                                             );
                                         })}
@@ -182,9 +199,9 @@ export default function MainLayout() {
             {/* Contenedor derecho */}
             <div className="flex-1 flex flex-col min-w-0">
                 <header className="bg-white border-b border-slate-200 px-8 py-4 flex items-center justify-between gap-4">
-          <span className="inline-flex items-center px-3.5 py-1.5 rounded-lg bg-emerald-50 text-[#064c32] font-semibold text-sm tracking-wide">
-            SISTEMA INTEGRADO DE GESTIÓN DE ALMACÉN
-          </span>
+                    <span className="inline-flex items-center px-3.5 py-1.5 rounded-lg bg-emerald-50 text-[#064c32] font-semibold text-sm tracking-wide">
+                        SISTEMA INTEGRADO DE GESTIÓN DE ALMACÉN
+                    </span>
 
                     <div className="flex items-center gap-3">
                         <div className="text-right">

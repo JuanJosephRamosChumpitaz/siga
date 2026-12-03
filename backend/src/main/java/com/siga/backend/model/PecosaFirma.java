@@ -39,4 +39,8 @@ public class PecosaFirma {
 
     @Column(name = "observacion", length = 255)
     private String observacion;
+
+    @Lob
+    @Column(name = "firma_imagen", columnDefinition = "MEDIUMTEXT")
+    private String firmaImagen;
 }

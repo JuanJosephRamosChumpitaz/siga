@@ -12,6 +12,8 @@ import {
   X,
   CalendarClock,
   Search,
+  ShoppingCart,
+  Gift,
 } from 'lucide-react';
 import { entradaService } from '../services/entradaService';
 import { catalogoService } from '../services/catalogoService';
@@ -27,17 +29,18 @@ function obtenerFechaHoraLocal() {
   };
 }
 
-function crearCabeceraInicial() {
+function crearCabeceraInicial(tipoIngreso = 'OC') {
   const { fecha, hora } = obtenerFechaHoraLocal();
   return {
-    numeroNea: '',
+    tipoIngreso, // 'OC' | 'NEA'
+    numeroDocumento: '',
     fechaEmision: fecha,
     horaEmision: hora,
     idProveedor: '',
     procedencia: '',
     destino: 'IESTP "CAÑETE"',
     referencia: '',
-    modalidad: '',
+    modalidad: tipoIngreso === 'OC' ? 'COMPRA DIRECTA' : 'DONACIÓN',
     observaciones: '',
   };
 }
@@ -92,23 +95,27 @@ export default function MovimientosView() {
   const [error, setError] = useState('');
   const [mensaje, setMensaje] = useState('');
 
-  // Formulario NEA
-  const [cabecera, setCabecera] = useState(() => crearCabeceraInicial());
+  // Formulario Ingreso (Orden de Compra o NEA)
+  const [cabecera, setCabecera] = useState(() => crearCabeceraInicial('OC'));
   const [items, setItems] = useState([]);
   const [codigoEscaner, setCodigoEscaner] = useState('');
 
-  // Buscador predictivo de bienes (evita desbordamiento de <select>)
+  // Autocompletado libre de proveedor / procedencia
+  const [mostrarSugerenciasProv, setMostrarSugerenciasProv] = useState(false);
+  const proveedorRef = useRef(null);
+
+  // Buscador predictivo de bienes
   const [busquedaProducto, setBusquedaProducto] = useState('');
   const [mostrarSugerencias, setMostrarSugerencias] = useState(false);
   const buscadorRef = useRef(null);
 
-  // Filtros de Historial NEA y Lotes
+  // Filtros de Historial y Lotes
   const [filtroNea, setFiltroNea] = useState('');
   const [filtroLote, setFiltroLote] = useState('');
   const [soloConStock, setSoloConStock] = useState(true);
   const [soloPorVencer, setSoloPorVencer] = useState(false);
 
-  // Modal de visualización / impresión de NEA
+  // Modal de visualización / impresión
   const [neaActiva, setNeaActiva] = useState(null);
 
   const cargarTodo = async () => {
@@ -141,6 +148,9 @@ export default function MovimientosView() {
       if (buscadorRef.current && !buscadorRef.current.contains(event.target)) {
         setMostrarSugerencias(false);
       }
+      if (proveedorRef.current && !proveedorRef.current.contains(event.target)) {
+        setMostrarSugerenciasProv(false);
+      }
     };
     document.addEventListener('mousedown', manejarClickFuera);
     return () => document.removeEventListener('mousedown', manejarClickFuera);
@@ -151,6 +161,26 @@ export default function MovimientosView() {
     setError('');
     setTimeout(() => setMensaje(''), 4500);
   };
+
+  const cambiarTipoIngreso = (nuevoTipo) => {
+    setCabecera((prev) => ({
+      ...prev,
+      tipoIngreso: nuevoTipo,
+      modalidad: nuevoTipo === 'OC' ? 'COMPRA DIRECTA' : 'DONACIÓN',
+    }));
+  };
+
+  const sugerenciasProveedores = useMemo(() => {
+    const q = (cabecera.procedencia || '').trim().toLowerCase();
+    const lista = q
+        ? proveedores.filter(
+            (p) =>
+                (p.razonSocial || '').toLowerCase().includes(q) ||
+                (p.ruc || '').toLowerCase().includes(q)
+        )
+        : proveedores;
+    return lista.slice(0, 8);
+  }, [proveedores, cabecera.procedencia]);
 
   const sugerenciasProductos = useMemo(() => {
     const q = busquedaProducto.trim().toLowerCase();
@@ -222,21 +252,33 @@ export default function MovimientosView() {
     setItems((prev) => prev.filter((i) => i.idProducto !== idProducto));
   };
 
-  const handleCambioProveedor = (idProv) => {
-    const prov = proveedores.find((p) => p.idProveedor === Number(idProv));
+  const handleEscribirProveedor = (texto) => {
+    const exacto = proveedores.find(
+        (p) => (p.razonSocial || '').toLowerCase() === texto.trim().toLowerCase()
+    );
     setCabecera((prev) => ({
       ...prev,
-      idProveedor: idProv,
-      procedencia: prov ? prov.razonSocial : prev.procedencia,
+      procedencia: texto,
+      idProveedor: exacto ? String(exacto.idProveedor) : '',
     }));
+    setMostrarSugerenciasProv(true);
   };
 
-  const registrarNea = async (e) => {
+  const seleccionarProveedor = (prov) => {
+    setCabecera((prev) => ({
+      ...prev,
+      idProveedor: String(prov.idProveedor),
+      procedencia: prov.razonSocial,
+    }));
+    setMostrarSugerenciasProv(false);
+  };
+
+  const registrarIngreso = async (e) => {
     e.preventDefault();
     setError('');
 
     if (items.length === 0) {
-      setError('Agrega al menos un bien antes de registrar la Nota de Entrada.');
+      setError('Agrega al menos un bien antes de registrar el ingreso.');
       return;
     }
 
@@ -253,15 +295,31 @@ export default function MovimientosView() {
 
     setGuardando(true);
     try {
+      const esOc = cabecera.tipoIngreso === 'OC';
+      const anio = cabecera.fechaEmision ? cabecera.fechaEmision.slice(0, 4) : new Date().getFullYear();
+      const numRaw = cabecera.numeroDocumento.trim().toUpperCase();
+
+      let numeroNeaFinal = null;
+      let referenciaFinal = cabecera.referencia.trim() || null;
+
+      if (esOc) {
+        if (numRaw) {
+          numeroNeaFinal = numRaw.startsWith('OC-') ? numRaw : `OC-${numRaw}-${anio}`;
+          referenciaFinal = referenciaFinal ? `${numRaw} · ${referenciaFinal}` : numRaw;
+        }
+      } else if (numRaw) {
+        numeroNeaFinal = numRaw.startsWith('NEA-') ? numRaw : `NEA-${numRaw}-${anio}`;
+      }
+
       const horaFinal = cabecera.horaEmision || obtenerFechaHoraLocal().hora;
       const payload = {
-        numeroNea: cabecera.numeroNea.trim() || null,
+        numeroNea: numeroNeaFinal,
         fechaEmision: cabecera.fechaEmision ? `${cabecera.fechaEmision}T${horaFinal}:00` : null,
         idProveedor: cabecera.idProveedor ? Number(cabecera.idProveedor) : null,
         procedencia: cabecera.procedencia.trim(),
         destino: cabecera.destino.trim() || 'IESTP "CAÑETE"',
-        referencia: cabecera.referencia.trim() || null,
-        modalidad: cabecera.modalidad.trim() || null,
+        referencia: referenciaFinal,
+        modalidad: cabecera.modalidad.trim() || (esOc ? 'COMPRA DIRECTA' : 'DONACIÓN'),
         observaciones: cabecera.observaciones.trim() || null,
         items: items.map((i) => ({
           idProducto: i.idProducto,
@@ -272,20 +330,22 @@ export default function MovimientosView() {
       };
 
       const creada = await entradaService.registrarNotaEntrada(payload);
-      notificar(`Nota de Entrada ${creada.numeroNea} registrada. Stock y Kardex actualizados.`);
-      setCabecera(crearCabeceraInicial());
+      notificar(`Ingreso ${creada.numeroNea} registrado correctamente. Stock y Kardex actualizados.`);
+      setCabecera(crearCabeceraInicial(cabecera.tipoIngreso));
       setItems([]);
       setNeaActiva(creada);
       await cargarTodo();
     } catch (err) {
-      setError(err.response?.data?.message || 'No se pudo registrar la Nota de Entrada.');
+      setError(err.response?.data?.message || 'No se pudo registrar el ingreso a almacén.');
     } finally {
       setGuardando(false);
     }
   };
 
-  const imprimirNeaOficial = (nota) => {
+  const imprimirDocumentoOficial = (nota) => {
     if (!nota) return;
+    const esOrdenCompra = (nota.numeroNea || '').toUpperCase().startsWith('OC-');
+    const escudoIestp = `${window.location.origin}/img/escudo-iestp.png`;
     const fecha = new Date(nota.fechaEmision);
     const dia = String(fecha.getDate()).padStart(2, '0');
     const mes = String(fecha.getMonth() + 1).padStart(2, '0');
@@ -318,12 +378,14 @@ export default function MovimientosView() {
       <!DOCTYPE html>
       <html>
         <head>
-          <title>Nota de Entrada - ${nota.numeroNea}</title>
+          <title>${esOrdenCompra ? 'Ingreso O/C' : 'Nota de Entrada'} - ${nota.numeroNea}</title>
           <style>
             body { font-family: Arial, sans-serif; padding: 28px; color: #111; }
-            .header { text-align: center; margin-bottom: 18px; }
-            .header h2 { margin: 0; font-size: 16px; }
-            .header h3 { margin: 6px 0 2px; font-size: 15px; text-decoration: underline; }
+            .header { display: flex; align-items: center; justify-content: center; gap: 14px; margin-bottom: 18px; }
+            .header img { height: 50px; object-fit: contain; }
+            .header-text { text-align: center; }
+            .header h2 { margin: 0; font-size: 15px; }
+            .header h3 { margin: 5px 0 2px; font-size: 15px; text-decoration: underline; color: #064c32; }
             .meta { width: 100%; border-collapse: collapse; margin-bottom: 16px; font-size: 13px; }
             .meta td { border: 1px solid #333; padding: 6px 8px; }
             .meta .lbl { font-weight: bold; background: #f2f2f2; width: 160px; }
@@ -337,15 +399,18 @@ export default function MovimientosView() {
         </head>
         <body>
           <div class="header">
-            <h2>INSTITUTO DE EDUCACIÓN SUPERIOR TECNOLÓGICO PÚBLICO "CAÑETE"</h2>
-            <h3>NOTA DE ENTRADA A ALMACÉN</h3>
-            <div style="font-size:15px; font-weight:bold; margin-top:4px;">Nº ${nota.numeroNea}</div>
+            <img src="${escudoIestp}" alt="Escudo IESTP" onerror="this.style.display='none'" />
+            <div class="header-text">
+              <h2>INSTITUTO DE EDUCACIÓN SUPERIOR TECNOLÓGICO PÚBLICO "CAÑETE"</h2>
+              <h3>${esOrdenCompra ? 'COMPROBANTE DE INGRESO POR ORDEN DE COMPRA' : 'NOTA DE ENTRADA A ALMACÉN (NEA)'}</h3>
+              <div style="font-size:15px; font-weight:bold; margin-top:4px;">Nº ${nota.numeroNea}</div>
+            </div>
           </div>
 
           <table class="meta">
             <tr>
-              <td class="lbl">PROCEDENCIA</td>
-              <td>${nota.procedencia}</td>
+              <td class="lbl">${esOrdenCompra ? 'PROVEEDOR' : 'PROCEDENCIA'}</td>
+              <td>${nota.proveedorRuc ? `${nota.proveedorRuc} - ${nota.proveedorRazonSocial}` : nota.procedencia}</td>
               <td class="lbl" style="width:90px;">FECHA</td>
               <td style="width:120px; text-align:center;">${dia} / ${mes} / ${anio}</td>
             </tr>
@@ -354,14 +419,10 @@ export default function MovimientosView() {
               <td colspan="3">${nota.destino}</td>
             </tr>
             <tr>
-              <td class="lbl">REFERENCIA</td>
+              <td class="lbl">${esOrdenCompra ? 'O/C · FACTURA / GUÍA' : 'REFERENCIA'}</td>
               <td>${nota.referencia || '—'}</td>
-              <td class="lbl">PROVEEDOR</td>
-              <td>${nota.proveedorRuc ? `${nota.proveedorRuc} - ${nota.proveedorRazonSocial}` : '—'}</td>
-            </tr>
-            <tr>
               <td class="lbl">MODALIDAD</td>
-              <td colspan="3">${nota.modalidad || '—'}</td>
+              <td>${nota.modalidad || '—'}</td>
             </tr>
           </table>
 
@@ -441,13 +502,14 @@ export default function MovimientosView() {
 
   const pagNotas = usePaginacion(notasFiltradas, 10);
   const pagLotes = usePaginacion(lotesFiltrados, 10);
+  const esOrdenCompra = cabecera.tipoIngreso === 'OC';
 
   return (
       <div className="space-y-6 min-w-0">
         <div>
-          <h2 className="text-3xl font-bold text-[#064c32]">Entradas a Almacén (NEA) y Lotes</h2>
+          <h2 className="text-3xl font-bold text-[#064c32]">Ingresos a Almacén (O/C y NEA) y Lotes</h2>
           <p className="text-base text-slate-600 mt-1">
-            Registra ingresos de bienes mediante Nota de Entrada a Almacén; el sistema crea lotes PEPS, suma stock y actualiza el Kardex.
+            Registra ingresos por Orden de Compra o por Nota de Entrada (donaciones/otros); crea lotes PEPS, suma stock y actualiza el Kardex.
           </p>
         </div>
 
@@ -477,7 +539,7 @@ export default function MovimientosView() {
               }`}
           >
             <FileInput className="w-5 h-5" />
-            Notas de Entrada ({notas.length})
+            Órdenes de Compra y NEAs ({notas.length})
           </button>
 
           <button
@@ -500,20 +562,48 @@ export default function MovimientosView() {
             </div>
         ) : (
             <>
-              {/* TAB 1: NOTAS DE ENTRADA */}
+              {/* TAB 1: INGRESOS (ORDEN DE COMPRA / NEA) */}
               {tab === 'entradas' && (
                   <div className="space-y-8 min-w-0">
                     <form
-                        onSubmit={registrarNea}
+                        onSubmit={registrarIngreso}
                         className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-6 min-w-0"
                     >
-                      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2 border-b border-slate-200 pb-4">
-                        <div>
-                          <h3 className="text-xl font-bold text-slate-900">Nueva Nota de Entrada a Almacén (NEA)</h3>
-                          <p className="text-sm text-slate-500">
-                            Deja el Nº NEA vacío si deseas que el sistema genere el correlativo automático (ej. NEA-001-2026).
-                          </p>
+                      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-200 pb-4">
+                        <div className="space-y-2">
+                          <h3 className="text-xl font-bold text-slate-900">
+                            {esOrdenCompra
+                                ? 'Registrar Ingreso por Orden de Compra (O/C)'
+                                : 'Registrar Nota de Entrada a Almacén (NEA — Donación / Otros)'}
+                          </h3>
+
+                          {/* Selector de tipo de documento */}
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                                type="button"
+                                onClick={() => cambiarTipoIngreso('OC')}
+                                className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold cursor-pointer ${
+                                    esOrdenCompra
+                                        ? 'bg-[#064c32] text-white'
+                                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                }`}
+                            >
+                              <ShoppingCart className="w-4 h-4" /> Orden de Compra (Compras)
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => cambiarTipoIngreso('NEA')}
+                                className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold cursor-pointer ${
+                                    !esOrdenCompra
+                                        ? 'bg-[#064c32] text-white'
+                                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                }`}
+                            >
+                              <Gift className="w-4 h-4" /> NEA (Donación / Transferencia)
+                            </button>
+                          </div>
                         </div>
+
                         <div className="text-right">
                           <span className="text-sm text-slate-500 block">Total del Ingreso</span>
                           <span className="text-2xl font-bold text-[#064c32]">S/ {totalFormulario.toFixed(2)}</span>
@@ -523,15 +613,18 @@ export default function MovimientosView() {
                       {/* Datos de cabecera */}
                       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                         <div className="min-w-0">
-                          <label className="block text-base font-medium text-slate-700 mb-1">Nº NEA (Opcional)</label>
+                          <label className="block text-base font-medium text-slate-700 mb-1">
+                            {esOrdenCompra ? 'Nº Orden de Compra' : 'Nº NEA (Opcional)'}
+                          </label>
                           <input
                               type="text"
-                              placeholder="Auto (NEA-001-2026)"
-                              value={cabecera.numeroNea}
-                              onChange={(e) => setCabecera({ ...cabecera, numeroNea: e.target.value })}
+                              placeholder={esOrdenCompra ? 'Ej. 029, 031 (o vacío auto)' : 'Auto (NEA-001-2026)'}
+                              value={cabecera.numeroDocumento}
+                              onChange={(e) => setCabecera({ ...cabecera, numeroDocumento: e.target.value })}
                               className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base font-mono focus:outline-none focus:ring-2 focus:ring-[#064c32]"
                           />
                         </div>
+
                         <div className="min-w-0 grid grid-cols-5 gap-2">
                           <div className="col-span-3 min-w-0">
                             <label className="block text-base font-medium text-slate-700 mb-1">Fecha *</label>
@@ -554,32 +647,50 @@ export default function MovimientosView() {
                             />
                           </div>
                         </div>
-                        <div className="min-w-0">
-                          <label className="block text-base font-medium text-slate-700 mb-1">Proveedor (Catálogo)</label>
-                          <select
-                              value={cabecera.idProveedor}
-                              onChange={(e) => handleCambioProveedor(e.target.value)}
-                              className="w-full min-w-0 px-4 py-3 rounded-xl border border-slate-300 text-base bg-white focus:outline-none focus:ring-2 focus:ring-[#064c32]"
-                          >
-                            <option value="">Ninguno / Donación / Entidad externa</option>
-                            {proveedores.map((p) => (
-                                <option key={p.idProveedor} value={p.idProveedor}>
-                                  {p.ruc} — {p.razonSocial}
-                                </option>
-                            ))}
-                          </select>
-                        </div>
-                        <div className="min-w-0">
-                          <label className="block text-base font-medium text-slate-700 mb-1">Procedencia *</label>
+
+                        {/* Proveedor / Procedencia escribible libre o elegible del catálogo */}
+                        <div ref={proveedorRef} className="relative min-w-0 lg:col-span-2">
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="block text-base font-medium text-slate-700">
+                              {esOrdenCompra ? 'Proveedor (escribe libre o elige) *' : 'Procedencia / Donante *'}
+                            </label>
+                            {cabecera.idProveedor && (
+                                <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded">
+                          Vinculado al catálogo
+                        </span>
+                            )}
+                          </div>
                           <input
                               type="text"
                               required
-                              placeholder="Ej. Proveedor o Municipalidad de Cañete"
+                              placeholder={
+                                esOrdenCompra
+                                    ? 'Escribe la razón social libremente o selecciona un proveedor registrado...'
+                                    : 'Ej. Municipalidad de Cañete, Donación Exalumnos, DRELP...'
+                              }
                               value={cabecera.procedencia}
-                              onChange={(e) => setCabecera({ ...cabecera, procedencia: e.target.value })}
+                              onFocus={() => setMostrarSugerenciasProv(true)}
+                              onChange={(e) => handleEscribirProveedor(e.target.value)}
                               className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base focus:outline-none focus:ring-2 focus:ring-[#064c32]"
                           />
+
+                          {mostrarSugerenciasProv && sugerenciasProveedores.length > 0 && (
+                              <div className="absolute z-30 left-0 right-0 mt-1 bg-white rounded-xl border border-slate-200 shadow-lg max-h-56 overflow-y-auto divide-y divide-slate-100">
+                                {sugerenciasProveedores.map((p) => (
+                                    <button
+                                        key={p.idProveedor}
+                                        type="button"
+                                        onClick={() => seleccionarProveedor(p)}
+                                        className="w-full text-left px-4 py-2.5 hover:bg-emerald-50 flex items-center justify-between gap-2 cursor-pointer"
+                                    >
+                                      <span className="font-medium text-slate-900 truncate">{p.razonSocial}</span>
+                                      <span className="font-mono text-xs text-slate-500 shrink-0">RUC {p.ruc}</span>
+                                    </button>
+                                ))}
+                              </div>
+                          )}
                         </div>
+
                         <div className="min-w-0">
                           <label className="block text-base font-medium text-slate-700 mb-1">Destino *</label>
                           <input
@@ -590,26 +701,33 @@ export default function MovimientosView() {
                               className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base focus:outline-none focus:ring-2 focus:ring-[#064c32]"
                           />
                         </div>
+
                         <div className="min-w-0">
-                          <label className="block text-base font-medium text-slate-700 mb-1">Referencia / Doc. Sustento</label>
+                          <label className="block text-base font-medium text-slate-700 mb-1">
+                            {esOrdenCompra ? 'Factura / Guía de Remisión' : 'Doc. Sustento / Resolución'}
+                          </label>
                           <input
                               type="text"
-                              placeholder="Ej. Factura F001-230, O/C 045, Premio"
+                              placeholder={esOrdenCompra ? 'Ej. Factura F001-230, Guía 001-89' : 'Ej. Acta de Donación, Premio'}
                               value={cabecera.referencia}
                               onChange={(e) => setCabecera({ ...cabecera, referencia: e.target.value })}
                               className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base focus:outline-none focus:ring-2 focus:ring-[#064c32]"
                           />
                         </div>
+
                         <div className="min-w-0">
-                          <label className="block text-base font-medium text-slate-700 mb-1">Modalidad</label>
+                          <label className="block text-base font-medium text-slate-700 mb-1">
+                            {esOrdenCompra ? 'Modalidad / Mes Calendario' : 'Modalidad'}
+                          </label>
                           <input
                               type="text"
-                              placeholder="Ej. Compra Directa, Donación, Adjudicación"
+                              placeholder={esOrdenCompra ? 'Ej. COMPRA - NOVIEMBRE, CRÉDITO' : 'Ej. Donación, Transferencia'}
                               value={cabecera.modalidad}
                               onChange={(e) => setCabecera({ ...cabecera, modalidad: e.target.value })}
                               className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base focus:outline-none focus:ring-2 focus:ring-[#064c32]"
                           />
                         </div>
+
                         <div className="min-w-0">
                           <label className="block text-base font-medium text-slate-700 mb-1">Observaciones</label>
                           <input
@@ -626,13 +744,12 @@ export default function MovimientosView() {
                       <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 min-w-0">
                         <p className="text-base font-semibold text-slate-800">Agregar Bienes al Ingreso</p>
                         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                          {/* Escáner USB */}
                           <div className="flex gap-2 min-w-0">
                             <div className="relative flex-1 min-w-0">
                               <ScanBarcode className="w-5 h-5 text-[#064c32] absolute left-3.5 top-3.5" />
                               <input
                                   type="text"
-                                  placeholder="Escanear código QR / barras y presionar Enter..."
+                                  placeholder="Escanear código de barras / QR y presionar Enter..."
                                   value={codigoEscaner}
                                   onChange={(e) => setCodigoEscaner(e.target.value)}
                                   onKeyDown={(e) => {
@@ -650,7 +767,6 @@ export default function MovimientosView() {
                             </button>
                           </div>
 
-                          {/* Buscador predictivo de productos (reemplaza <select> desbordado) */}
                           <div ref={buscadorRef} className="relative min-w-0">
                             <div className="flex gap-2 min-w-0">
                               <div className="relative flex-1 min-w-0">
@@ -734,7 +850,7 @@ export default function MovimientosView() {
                         </div>
                       </div>
 
-                      {/* Tabla de detalle de la NEA */}
+                      {/* Tabla de detalle */}
                       <div className="overflow-x-auto border border-slate-200 rounded-xl">
                         <table className="w-full text-left border-collapse">
                           <thead>
@@ -751,7 +867,7 @@ export default function MovimientosView() {
                           {items.length === 0 ? (
                               <tr>
                                 <td colSpan={6} className="py-6 text-center text-slate-500">
-                                  Aún no has agregado bienes a esta Nota de Entrada.
+                                  Aún no has agregado bienes a este ingreso.
                                 </td>
                               </tr>
                           ) : (
@@ -833,20 +949,24 @@ export default function MovimientosView() {
                             className="inline-flex items-center gap-2 px-7 py-3.5 rounded-xl bg-[#064c32] hover:bg-[#053b27] disabled:opacity-60 text-white text-lg font-semibold cursor-pointer"
                         >
                           <Plus className="w-5 h-5" />
-                          {guardando ? 'Registrando Ingreso...' : 'Registrar Nota de Entrada'}
+                          {guardando
+                              ? 'Registrando Ingreso...'
+                              : esOrdenCompra
+                                  ? 'Registrar Ingreso por Orden de Compra'
+                                  : 'Registrar Nota de Entrada (NEA)'}
                         </button>
                       </div>
                     </form>
 
-                    {/* Historial de NEAs */}
+                    {/* Historial de Ingresos */}
                     <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
                       <div className="px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <h3 className="text-xl font-bold text-slate-900">Historial de Notas de Entrada</h3>
+                        <h3 className="text-xl font-bold text-slate-900">Historial de Ingresos (O/C y NEA)</h3>
                         <div className="relative w-full sm:w-80">
                           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
                           <input
                               type="text"
-                              placeholder="Filtrar por Nº NEA, procedencia o referencia..."
+                              placeholder="Filtrar por Nº O/C, NEA, proveedor o referencia..."
                               value={filtroNea}
                               onChange={(e) => {
                                 setFiltroNea(e.target.value);
@@ -860,9 +980,9 @@ export default function MovimientosView() {
                         <table className="w-full text-left border-collapse">
                           <thead>
                           <tr className="bg-[#064c32] text-white text-sm uppercase">
-                            <th className="py-3.5 px-4">Nº NEA</th>
+                            <th className="py-3.5 px-4">Documento</th>
                             <th className="py-3.5 px-4">Fecha y Hora</th>
-                            <th className="py-3.5 px-4">Procedencia / Referencia</th>
+                            <th className="py-3.5 px-4">Proveedor / Procedencia</th>
                             <th className="py-3.5 px-4">Ítems</th>
                             <th className="py-3.5 px-4 text-right">Total (S/)</th>
                             <th className="py-3.5 px-4 text-right">Acciones</th>
@@ -873,45 +993,55 @@ export default function MovimientosView() {
                               <tr>
                                 <td colSpan={6} className="py-8 text-center text-slate-500">
                                   {filtroNea.trim()
-                                      ? 'No hay Notas de Entrada que coincidan con el filtro.'
-                                      : 'Aún no existen Notas de Entrada registradas.'}
+                                      ? 'No hay ingresos que coincidan con el filtro.'
+                                      : 'Aún no existen ingresos registrados.'}
                                 </td>
                               </tr>
                           ) : (
-                              pagNotas.itemsPaginados.map((n) => (
-                                  <tr key={n.idNotaEntrada} className="hover:bg-slate-50">
-                                    <td className="py-3.5 px-4 font-mono font-bold text-[#064c32] whitespace-nowrap">
-                                      {n.numeroNea}
-                                    </td>
-                                    <td className="py-3.5 px-4 whitespace-nowrap text-sm">
-                                      {formatearFechaHora(n.fechaEmision)}
-                                    </td>
-                                    <td className="py-3.5 px-4">
-                                      <div className="font-semibold">{n.procedencia}</div>
-                                      <div className="text-sm text-slate-500">{n.referencia || n.modalidad || '—'}</div>
-                                    </td>
-                                    <td className="py-3.5 px-4">{n.cantidadItems} lote(s)</td>
-                                    <td className="py-3.5 px-4 text-right font-bold whitespace-nowrap">
-                                      S/ {Number(n.totalValorizado).toFixed(2)}
-                                    </td>
-                                    <td className="py-3.5 px-4 text-right space-x-2 whitespace-nowrap">
-                                      <button
-                                          type="button"
-                                          onClick={() => setNeaActiva(n)}
-                                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 text-sm font-medium hover:bg-slate-100 cursor-pointer"
-                                      >
-                                        <Eye className="w-4 h-4" /> Ver
-                                      </button>
-                                      <button
-                                          type="button"
-                                          onClick={() => imprimirNeaOficial(n)}
-                                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-emerald-700/40 text-[#064c32] text-sm font-semibold hover:bg-emerald-50 cursor-pointer"
-                                      >
-                                        <Printer className="w-4 h-4" /> Imprimir
-                                      </button>
-                                    </td>
-                                  </tr>
-                              ))
+                              pagNotas.itemsPaginados.map((n) => {
+                                const esOcFila = (n.numeroNea || '').toUpperCase().startsWith('OC-');
+                                return (
+                                    <tr key={n.idNotaEntrada} className="hover:bg-slate-50">
+                                      <td className="py-3.5 px-4 whitespace-nowrap">
+                                        <div className="font-mono font-bold text-[#064c32]">{n.numeroNea}</div>
+                                        <span
+                                            className={`inline-block mt-0.5 px-2 py-0.5 rounded text-[11px] font-bold ${
+                                                esOcFila ? 'bg-blue-100 text-blue-800' : 'bg-amber-100 text-amber-800'
+                                            }`}
+                                        >
+                                  {esOcFila ? 'ORDEN DE COMPRA' : 'NEA / DONACIÓN'}
+                                </span>
+                                      </td>
+                                      <td className="py-3.5 px-4 whitespace-nowrap text-sm">
+                                        {formatearFechaHora(n.fechaEmision)}
+                                      </td>
+                                      <td className="py-3.5 px-4">
+                                        <div className="font-semibold">{n.procedencia}</div>
+                                        <div className="text-sm text-slate-500">{n.referencia || n.modalidad || '—'}</div>
+                                      </td>
+                                      <td className="py-3.5 px-4">{n.cantidadItems} lote(s)</td>
+                                      <td className="py-3.5 px-4 text-right font-bold whitespace-nowrap">
+                                        S/ {Number(n.totalValorizado).toFixed(2)}
+                                      </td>
+                                      <td className="py-3.5 px-4 text-right space-x-2 whitespace-nowrap">
+                                        <button
+                                            type="button"
+                                            onClick={() => setNeaActiva(n)}
+                                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 text-sm font-medium hover:bg-slate-100 cursor-pointer"
+                                        >
+                                          <Eye className="w-4 h-4" /> Ver
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => imprimirDocumentoOficial(n)}
+                                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-emerald-700/40 text-[#064c32] text-sm font-semibold hover:bg-emerald-50 cursor-pointer"
+                                        >
+                                          <Printer className="w-4 h-4" /> Imprimir
+                                        </button>
+                                      </td>
+                                    </tr>
+                                );
+                              })
                           )}
                           </tbody>
                         </table>
@@ -939,7 +1069,7 @@ export default function MovimientosView() {
                         <Search className="w-5 h-5 text-slate-400 absolute left-3.5 top-3" />
                         <input
                             type="text"
-                            placeholder="Buscar lote por producto, código interno, Nº NEA, proveedor o #lote..."
+                            placeholder="Buscar lote por producto, código interno, Nº O/C o NEA, proveedor o #lote..."
                             value={filtroLote}
                             onChange={(e) => {
                               setFiltroLote(e.target.value);
@@ -985,7 +1115,7 @@ export default function MovimientosView() {
                           <thead>
                           <tr className="bg-[#064c32] text-white text-sm uppercase">
                             <th className="py-3.5 px-4">Bien / Lote</th>
-                            <th className="py-3.5 px-4">NEA / Proveedor</th>
+                            <th className="py-3.5 px-4">O/C o NEA / Proveedor</th>
                             <th className="py-3.5 px-4">Ingreso</th>
                             <th className="py-3.5 px-4">Vencimiento</th>
                             <th className="py-3.5 px-4 text-right">Restante / Inicial</th>
@@ -1060,13 +1190,16 @@ export default function MovimientosView() {
             </>
         )}
 
-        {/* Modal Detalle de NEA */}
+        {/* Modal Detalle de Ingreso */}
         {neaActiva && (
             <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
               <div className="bg-white rounded-2xl max-w-3xl w-full p-6 shadow-xl space-y-5 max-h-[90vh] overflow-y-auto">
                 <div className="flex items-center justify-between border-b border-slate-200 pb-3">
                   <div>
-                    <h3 className="text-2xl font-bold text-[#064c32]">Nota de Entrada Nº {neaActiva.numeroNea}</h3>
+                    <h3 className="text-2xl font-bold text-[#064c32]">
+                      {(neaActiva.numeroNea || '').startsWith('OC-') ? 'Orden de Compra' : 'Nota de Entrada'} Nº{' '}
+                      {neaActiva.numeroNea}
+                    </h3>
                     <p className="text-sm text-slate-500">
                       Fecha: {formatearFechaHora(neaActiva.fechaEmision)} · Responsable: {neaActiva.responsableNombre}
                     </p>
@@ -1081,9 +1214,9 @@ export default function MovimientosView() {
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-base bg-slate-50 p-4 rounded-xl border border-slate-200">
-                  <div><strong>Procedencia:</strong> {neaActiva.procedencia}</div>
+                  <div><strong>Proveedor / Procedencia:</strong> {neaActiva.procedencia}</div>
                   <div><strong>Destino:</strong> {neaActiva.destino}</div>
-                  <div><strong>Referencia:</strong> {neaActiva.referencia || '—'}</div>
+                  <div><strong>Referencia / Sustento:</strong> {neaActiva.referencia || '—'}</div>
                   <div><strong>Modalidad:</strong> {neaActiva.modalidad || '—'}</div>
                 </div>
 
@@ -1123,10 +1256,10 @@ export default function MovimientosView() {
                   <div className="flex gap-3">
                     <button
                         type="button"
-                        onClick={() => imprimirNeaOficial(neaActiva)}
+                        onClick={() => imprimirDocumentoOficial(neaActiva)}
                         className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#064c32] text-white text-base font-semibold hover:bg-[#053b27] cursor-pointer"
                     >
-                      <Printer className="w-5 h-5" /> Imprimir NEA
+                      <Printer className="w-5 h-5" /> Imprimir Comprobante
                     </button>
                     <button
                         type="button"

@@ -57,6 +57,14 @@ export const reporteService = {
         const { data } = await api.get('/reportes/consumo-areas', { params });
         return data;
     },
+    comprasEfectuadas: async (desde, hasta, idProveedor) => {
+        const params = {};
+        if (desde) params.desde = desde;
+        if (hasta) params.hasta = hasta;
+        if (idProveedor) params.idProveedor = idProveedor;
+        const { data } = await api.get('/reportes/compras-efectuadas', { params });
+        return data;
+    },
 
     // Auditoría
     listarAuditoria: async () => {

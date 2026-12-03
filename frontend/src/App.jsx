@@ -1,3 +1,4 @@
+
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './context/AuthProvider';
 import RutaProtegida from './routes/RutaProtegida';
@@ -15,6 +16,7 @@ import KardexView from './pages/KardexView';
 import InventarioFisicoView from './pages/InventarioFisicoView';
 import ReportesView from './pages/ReportesView';
 import AuditoriaView from './pages/AuditoriaView';
+import TrazabilidadView from './pages/trazabilidadview';
 
 export default function App() {
     return (
@@ -62,6 +64,24 @@ export default function App() {
                         />
 
                         <Route
+                            path="trazabilidad"
+                            element={
+                                <RutaProtegida rolesPermitidos={['ADMIN', 'ALMACENERO', 'ABASTECIMIENTO']}>
+                                    <TrazabilidadView />
+                                </RutaProtegida>
+                            }
+                        />
+
+                        <Route
+                            path="trazabilidad/:idProducto"
+                            element={
+                                <RutaProtegida rolesPermitidos={['ADMIN', 'ALMACENERO', 'ABASTECIMIENTO']}>
+                                    <TrazabilidadView />
+                                </RutaProtegida>
+                            }
+                        />
+
+                        <Route
                             path="inventario-fisico"
                             element={
                                 <RutaProtegida rolesPermitidos={['ADMIN', 'ALMACENERO']}>
@@ -73,7 +93,7 @@ export default function App() {
                         <Route
                             path="productos"
                             element={
-                                <RutaProtegida rolesPermitidos={['ADMIN', 'ALMACENERO']}>
+                                <RutaProtegida rolesPermitidos={['ADMIN', 'ALMACENERO', 'ABASTECIMIENTO']}>
                                     <ProductosView />
                                 </RutaProtegida>
                             }
@@ -91,7 +111,7 @@ export default function App() {
                         <Route
                             path="catalogos"
                             element={
-                                <RutaProtegida rolesPermitidos={['ADMIN', 'ALMACENERO']}>
+                                <RutaProtegida rolesPermitidos={['ADMIN', 'ALMACENERO', 'ABASTECIMIENTO']}>
                                     <AlmacenesCatalogosView />
                                 </RutaProtegida>
                             }

@@ -25,19 +25,19 @@ public class ProveedorController {
     }
 
     @PostMapping
-    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ADMIN', 'ROLE_ALMACENERO', 'ALMACENERO')")
+    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ADMIN', 'ROLE_ALMACENERO', 'ALMACENERO', 'ROLE_ABASTECIMIENTO', 'ABASTECIMIENTO')")
     public ResponseEntity<ProveedorResponse> crear(@Valid @RequestBody ProveedorRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED).body(proveedorService.crear(request));
     }
 
     @PutMapping("/{id}")
-    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ADMIN', 'ROLE_ALMACENERO', 'ALMACENERO')")
+    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ADMIN', 'ROLE_ALMACENERO', 'ALMACENERO', 'ROLE_ABASTECIMIENTO', 'ABASTECIMIENTO')")
     public ResponseEntity<ProveedorResponse> actualizar(@PathVariable Integer id, @Valid @RequestBody ProveedorRequest request) {
         return ResponseEntity.ok(proveedorService.actualizar(id, request));
     }
 
     @PatchMapping("/{id}/estado")
-    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ADMIN', 'ROLE_ALMACENERO', 'ALMACENERO')")
+    @PreAuthorize("hasAnyAuthority('ROLE_ADMIN', 'ADMIN', 'ROLE_ALMACENERO', 'ALMACENERO', 'ROLE_ABASTECIMIENTO', 'ABASTECIMIENTO')")
     public ResponseEntity<ProveedorResponse> cambiarEstado(@PathVariable Integer id, @RequestParam boolean activo) {
         return ResponseEntity.ok(proveedorService.cambiarEstado(id, activo));
     }

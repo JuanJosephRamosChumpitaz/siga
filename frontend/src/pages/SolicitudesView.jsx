@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import {
   FileSignature,
   Plus,
@@ -14,14 +15,19 @@ import {
   Eye,
   X,
   QrCode,
+  Search,
+  PenTool,
+  Package,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { useAuth } from '../context/auth';
 import { pecosaService } from '../services/pecosaService';
 import { catalogoService } from '../services/catalogoService';
 import { administracionService } from '../services/administracionService';
+import { perfilService } from '../services/perfilservice';
 import { usePaginacion } from '../hooks/usepaginacion';
 import Paginacion from '../components/ui/paginacion';
+import MiFirmaModal from '../components/modals/mifirmamodal';
 
 const BADGE_ESTADO = {
   PENDIENTE_FIRMAS: { texto: 'Pendiente de Firmas', clase: 'bg-amber-100 text-amber-800' },
@@ -52,30 +58,36 @@ function formatearFecha(iso) {
 
 export default function SolicitudesView() {
   const { usuario } = useAuth();
+  const location = useLocation();
   const rolActual = usuario?.rol?.toUpperCase() || 'SOLICITANTE';
-  const puedeElegirTercero = rolActual === 'ADMIN' || rolActual === 'ALMACENERO';
+  const esPersonalAlmacen = rolActual === 'ADMIN' || rolActual === 'ALMACENERO';
 
-  const [tab, setTab] = useState('bandeja');
+  const [tab, setTab] = useState(() => location.state?.tabInicial || 'bandeja');
   const [pecosas, setPecosas] = useState([]);
   const [productos, setProductos] = useState([]);
   const [areas, setAreas] = useState([]);
   const [personas, setPersonas] = useState([]);
+  const [miFirma, setMiFirma] = useState(null);
+  const [modalFirmaAbierto, setModalFirmaAbierto] = useState(false);
 
   const [cargando, setCargando] = useState(true);
   const [procesando, setProcesando] = useState(false);
   const [error, setError] = useState('');
   const [mensaje, setMensaje] = useState('');
 
-  // Escáner QR de PECOSA
+  // Escáner QR de PECOSA (solo Almacén / Admin)
   const [qrBusqueda, setQrBusqueda] = useState('');
 
-  // Formulario Nueva PECOSA
+  // Formulario Nueva PECOSA + Catálogo buscable
   const [idAreaDestino, setIdAreaDestino] = useState('');
   const [idPersonaSolicitante, setIdPersonaSolicitante] = useState('');
   const [observaciones, setObservaciones] = useState('');
   const [itemsSolicitud, setItemsSolicitud] = useState([]);
-  const [productoSeleccionado, setProductoSeleccionado] = useState('');
   const [codigoProductoEscaner, setCodigoProductoEscaner] = useState('');
+
+  const [busquedaCatalogo, setBusquedaCatalogo] = useState('');
+  const [cuentaFiltroCatalogo, setCuentaFiltroCatalogo] = useState('TODAS');
+  const [soloDisponibles, setSoloDisponibles] = useState(true);
 
   // Modal de Detalle / Firma / Despacho
   const [pecosaActiva, setPecosaActiva] = useState(null);
@@ -87,17 +99,22 @@ export default function SolicitudesView() {
     setCargando(true);
     setError('');
     try {
-      const promesas = [pecosaService.listar(), catalogoService.listarProductos(true)];
-      if (puedeElegirTercero) {
+      const promesas = [
+        pecosaService.listar(),
+        catalogoService.listarProductos(true),
+        perfilService.obtenerMiFirma().catch(() => null),
+      ];
+      if (esPersonalAlmacen) {
         promesas.push(administracionService.listarAreas(true));
         promesas.push(administracionService.listarPersonas());
       }
       const resultados = await Promise.all(promesas);
       setPecosas(resultados[0]);
       setProductos(resultados[1]);
-      if (puedeElegirTercero) {
-        setAreas(resultados[2] || []);
-        setPersonas((resultados[3] || []).filter((p) => p.activo));
+      setMiFirma(resultados[2]);
+      if (esPersonalAlmacen) {
+        setAreas(resultados[3] || []);
+        setPersonas((resultados[4] || []).filter((p) => p.activo));
       }
     } catch (err) {
       setError(err.response?.data?.message || 'No se pudieron cargar las PECOSAs.');
@@ -128,7 +145,40 @@ export default function SolicitudesView() {
     setCantidadesDespacho(inicialDespacho);
   };
 
-  // --- ESCÁNER QR PARA ABRIR UNA PECOSA ---
+  // --- CATÁLOGO BUSCABLE PARA ELEGIR PRODUCTOS FÁCILMENTE ---
+  const cuentasCatalogo = useMemo(() => {
+    const mapa = new Map();
+    productos.forEach((p) => {
+      const cod = p.codigoCuenta || 'SIN-CTA';
+      if (!mapa.has(cod)) {
+        mapa.set(cod, p.nombreCategoria || 'Sin cuenta');
+      }
+    });
+    return Array.from(mapa.entries())
+        .map(([codigo, nombre]) => ({ codigo, nombre }))
+        .sort((a, b) => a.codigo.localeCompare(b.codigo));
+  }, [productos]);
+
+  const catalogoFiltrado = useMemo(() => {
+    const q = busquedaCatalogo.trim().toLowerCase();
+    return productos.filter((p) => {
+      if (soloDisponibles && Number(p.stockGeneral || 0) <= 0) return false;
+      if (cuentaFiltroCatalogo !== 'TODAS' && (p.codigoCuenta || 'SIN-CTA') !== cuentaFiltroCatalogo) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+          (p.nombre || '').toLowerCase().includes(q) ||
+          (p.codigoInterno || '').toLowerCase().includes(q) ||
+          (p.codigoCuenta || '').toLowerCase().includes(q) ||
+          (p.nombreCategoria || '').toLowerCase().includes(q) ||
+          (p.marcaSerie || '').toLowerCase().includes(q)
+      );
+    });
+  }, [productos, busquedaCatalogo, cuentaFiltroCatalogo, soloDisponibles]);
+
+  const pagCatalogo = usePaginacion(catalogoFiltrado, 8);
+
   const buscarPecosaPorQr = async (e) => {
     e.preventDefault();
     if (!qrBusqueda.trim()) return;
@@ -142,7 +192,6 @@ export default function SolicitudesView() {
     }
   };
 
-  // --- FORMULARIO NUEVA PECOSA ---
   const agregarProductoASolicitud = (prod) => {
     if (!prod) return;
     setItemsSolicitud((prev) => {
@@ -168,13 +217,6 @@ export default function SolicitudesView() {
     });
   };
 
-  const handleAgregarManual = () => {
-    if (!productoSeleccionado) return;
-    const prod = productos.find((p) => p.idProducto === Number(productoSeleccionado));
-    agregarProductoASolicitud(prod);
-    setProductoSeleccionado('');
-  };
-
   const handleEscanerProducto = async (e) => {
     e.preventDefault();
     if (!codigoProductoEscaner.trim()) return;
@@ -192,15 +234,15 @@ export default function SolicitudesView() {
     e.preventDefault();
     setError('');
     if (itemsSolicitud.length === 0) {
-      setError('Debes agregar al menos un bien a la solicitud PECOSA.');
+      setError('Debes agregar al menos un bien del catálogo a tu solicitud PECOSA.');
       return;
     }
 
     setProcesando(true);
     try {
       const payload = {
-        idAreaDestino: puedeElegirTercero && idAreaDestino ? Number(idAreaDestino) : null,
-        idPersonaSolicitante: puedeElegirTercero && idPersonaSolicitante ? Number(idPersonaSolicitante) : null,
+        idAreaDestino: esPersonalAlmacen && idAreaDestino ? Number(idAreaDestino) : null,
+        idPersonaSolicitante: esPersonalAlmacen && idPersonaSolicitante ? Number(idPersonaSolicitante) : null,
         observaciones: observaciones.trim() || null,
         items: itemsSolicitud.map((i) => ({
           idProducto: i.idProducto,
@@ -224,7 +266,6 @@ export default function SolicitudesView() {
     }
   };
 
-  // --- FIRMAR / RECHAZAR ---
   const ejecutarFirma = async (aprobar) => {
     if (!pecosaActiva) return;
     if (!aprobar && !obsAccion.trim()) {
@@ -253,7 +294,6 @@ export default function SolicitudesView() {
     }
   };
 
-  // --- DESPACHAR CON PEPS ---
   const ejecutarDespachoPeps = async () => {
     if (!pecosaActiva) return;
     setProcesando(true);
@@ -279,10 +319,12 @@ export default function SolicitudesView() {
     }
   };
 
-  // --- IMPRESIÓN OFICIAL DE PECOSA (Formato IESTP Cañete + QR + 4 Firmas) ---
+  // --- IMPRESIÓN OFICIAL DE PECOSA (Con logos institucionales, QR y las 4 imágenes de firma) ---
   const imprimirPecosaOficial = (pecosa) => {
     if (!pecosa) return;
     const qrHtml = qrPrintRef.current ? qrPrintRef.current.innerHTML : '';
+    const escudoIestp = `${window.location.origin}/img/escudo-iestp.png`;
+    const logoGore = `${window.location.origin}/img/logo-gore-lima.png`;
 
     const buscarFirma = (rol) => pecosa.firmas.find((f) => f.rolFirma === rol);
     const fSol = buscarFirma('SOLICITANTE');
@@ -295,10 +337,16 @@ export default function SolicitudesView() {
         <div class="firma-estado">
           ${
         firma?.estado === 'FIRMADO'
-            ? `<strong>FIRMADO DIGITALMENTE</strong><br/>${firma.firmanteNombre || ''}<br/><span>${formatearFechaHora(firma.fechaFirma)}</span>`
+            ? `
+                ${firma.firmaImagen ? `<img src="${firma.firmaImagen}" class="firma-img" alt="Firma ${titulo}" />` : ''}
+                <div class="firma-meta">
+                  <strong>${firma.firmanteNombre || ''}</strong><br/>
+                  <span>${formatearFechaHora(firma.fechaFirma)}</span>
+                </div>
+              `
             : firma?.estado === 'RECHAZADO'
-                ? `<strong style="color:#b91c1c;">RECHAZADO</strong><br/>${firma.firmanteNombre || ''}`
-                : '<span style="color:#777;">Pendiente</span>'
+                ? `<strong style="color:#b91c1c;">RECHAZADO</strong><br/><span>${firma.firmanteNombre || ''}</span>`
+                : '<span style="color:#777;">Pendiente de firma</span>'
     }
         </div>
         <div class="firma-linea">${titulo}</div>
@@ -326,7 +374,7 @@ export default function SolicitudesView() {
         )
         .join('');
 
-    const ventana = window.open('', '_blank', 'width=980,height=740');
+    const ventana = window.open('', '_blank', 'width=980,height=760');
     if (!ventana) return;
 
     ventana.document.write(`
@@ -336,12 +384,16 @@ export default function SolicitudesView() {
           <title>PECOSA ${pecosa.numeroPecosa}</title>
           <style>
             body { font-family: Arial, sans-serif; padding: 24px; color: #111; }
-            .top { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #064c32; padding-bottom: 12px; margin-bottom: 14px; }
-            .inst h2 { margin: 0; font-size: 14px; color: #064c32; }
-            .inst p { margin: 2px 0; font-size: 11px; color: #444; }
-            .titulo { text-align: center; }
-            .titulo h1 { margin: 0; font-size: 17px; letter-spacing: 0.5px; }
-            .titulo .num { font-size: 16px; font-weight: bold; color: #b91c1c; margin-top: 4px; }
+            .top { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #064c32; padding-bottom: 12px; margin-bottom: 14px; gap: 12px; }
+            .inst { display: flex; align-items: center; gap: 8px; }
+            .inst img { height: 48px; object-fit: contain; }
+            .inst h2 { margin: 0; font-size: 13px; color: #064c32; }
+            .inst p { margin: 2px 0; font-size: 10px; color: #444; }
+            .titulo { text-align: center; flex: 1; }
+            .titulo h1 { margin: 0; font-size: 16px; letter-spacing: 0.4px; }
+            .titulo .num { font-size: 15px; font-weight: bold; color: #b91c1c; margin-top: 4px; }
+            .der { display: flex; align-items: center; gap: 8px; }
+            .der img.logo-gore { height: 44px; object-fit: contain; }
             .meta { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 14px; }
             .meta td { border: 1px solid #333; padding: 6px 8px; }
             .meta .lbl { font-weight: bold; background: #f3f4f6; }
@@ -349,25 +401,32 @@ export default function SolicitudesView() {
             .tabla th, .tabla td { border: 1px solid #333; padding: 6px; }
             .tabla th { background: #e8f5ee; text-align: center; font-size: 11px; }
             .total-row td { font-weight: bold; background: #f9fafb; font-size: 13px; }
-            .firmas { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-top: 48px; text-align: center; }
-            .firma-estado { min-height: 44px; font-size: 10px; display: flex; flex-direction: column; justify-content: flex-end; padding-bottom: 6px; }
+            .firmas { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-top: 30px; text-align: center; }
+            .firma-estado { min-height: 78px; font-size: 10px; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; padding-bottom: 4px; }
+            .firma-img { max-height: 52px; max-width: 145px; object-fit: contain; margin-bottom: 3px; }
+            .firma-meta { line-height: 1.25; }
             .firma-linea { border-top: 1px solid #111; padding-top: 5px; font-size: 11px; font-weight: bold; }
           </style>
         </head>
         <body>
           <div class="top">
             <div class="inst">
-              <h2>IESTP "CAÑETE"</h2>
-              <p>Gobierno Regional de Lima</p>
-              <p>Dirección Regional de Educación</p>
+              <img src="${escudoIestp}" alt="Escudo IESTP" onerror="this.style.display='none'" />
+              <div>
+                <h2>IESTP "CAÑETE"</h2>
+                <p>Instituto de Educación Superior<br/>Tecnológico Público</p>
+              </div>
             </div>
             <div class="titulo">
               <h1>PEDIDO - COMPROBANTE DE SALIDA (PECOSA)</h1>
               <div class="num">Nº ${pecosa.numeroPecosa}</div>
             </div>
-            <div style="text-align:center;">
-              ${qrHtml}
-              <div style="font-size:9px; font-family:monospace;">${pecosa.codigoQr || ''}</div>
+            <div class="der">
+              <img src="${logoGore}" class="logo-gore" alt="GORE Lima" onerror="this.style.display='none'" />
+              <div style="text-align:center;">
+                ${qrHtml}
+                <div style="font-size:8.5px; font-family:monospace;">${pecosa.codigoQr || ''}</div>
+              </div>
             </div>
           </div>
 
@@ -434,7 +493,6 @@ export default function SolicitudesView() {
     ventana.document.close();
   };
 
-  // Filtrado para la bandeja de acciones pendientes del usuario
   const pendientesAccion = pecosas.filter((p) => {
     if (rolActual === 'SOLICITANTE') {
       return p.estado === 'PENDIENTE_FIRMAS' || p.estado === 'APROBADA';
@@ -446,35 +504,74 @@ export default function SolicitudesView() {
   const pagPecosas = usePaginacion(listaVisible, 10);
 
   return (
-      <div className="space-y-6">
+      <div className="space-y-6 min-w-0">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div>
             <h2 className="text-3xl font-bold text-[#064c32]">PECOSA y Documentos por Firmar</h2>
             <p className="text-base text-slate-600 mt-1">
-              Emisión de pedidos por área, circuito de 4 firmas digitales y despacho valorizado con método PEPS.
+              {rolActual === 'SOLICITANTE'
+                  ? 'Busca bienes disponibles en el catálogo del almacén, emite tu PECOSA y firma digitalmente.'
+                  : 'Emisión de pedidos por área, circuito de 4 firmas digitales con imagen y despacho valorizado PEPS.'}
             </p>
           </div>
 
-          {/* Escáner QR de PECOSA */}
-          <form onSubmit={buscarPecosaPorQr} className="flex items-center gap-2">
-            <div className="relative">
-              <QrCode className="w-5 h-5 text-[#064c32] absolute left-3.5 top-3.5" />
-              <input
-                  type="text"
-                  placeholder="Escanear QR o Nº PECOSA..."
-                  value={qrBusqueda}
-                  onChange={(e) => setQrBusqueda(e.target.value)}
-                  className="pl-11 pr-4 py-3 w-72 rounded-xl border-2 border-emerald-700/40 bg-white text-base"
-              />
-            </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Botón de Mi Firma Digital (para todos los roles) */}
             <button
-                type="submit"
-                className="px-4 py-3 rounded-xl bg-[#064c32] text-white text-base font-semibold hover:bg-[#053b27] cursor-pointer"
+                type="button"
+                onClick={() => setModalFirmaAbierto(true)}
+                className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-base font-semibold cursor-pointer ${
+                    miFirma?.tieneFirma
+                        ? 'bg-emerald-50 border border-emerald-300 text-[#064c32] hover:bg-emerald-100'
+                        : 'bg-amber-100 border border-amber-300 text-amber-900 hover:bg-amber-200'
+                }`}
             >
-              Abrir
+              <PenTool className="w-5 h-5" />
+              {miFirma?.tieneFirma ? 'Mi Firma (Registrada)' : 'Registrar Mi Firma'}
             </button>
-          </form>
+
+            {/* Escáner QR de PECOSA: solo para Almacén y Admin */}
+            {esPersonalAlmacen && (
+                <form onSubmit={buscarPecosaPorQr} className="flex items-center gap-2">
+                  <div className="relative">
+                    <QrCode className="w-5 h-5 text-[#064c32] absolute left-3.5 top-3" />
+                    <input
+                        type="text"
+                        placeholder="Escanear QR o Nº PECOSA..."
+                        value={qrBusqueda}
+                        onChange={(e) => setQrBusqueda(e.target.value)}
+                        className="pl-11 pr-4 py-2.5 w-64 rounded-xl border-2 border-emerald-700/40 bg-white text-base"
+                    />
+                  </div>
+                  <button
+                      type="submit"
+                      className="px-4 py-2.5 rounded-xl bg-[#064c32] text-white text-base font-semibold hover:bg-[#053b27] cursor-pointer"
+                  >
+                    Abrir
+                  </button>
+                </form>
+            )}
+          </div>
         </div>
+
+        {/* Aviso amigable si aún no sube su firma */}
+        {miFirma && !miFirma.tieneFirma && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm">
+              <div className="flex items-center gap-2.5">
+                <PenTool className="w-5 h-5 text-amber-700 shrink-0" />
+                <span>
+              <strong>Aún no has cargado tu firma en imagen.</strong> Regístrala una sola vez para que salga estampada automáticamente en tus PECOSAs sin tener que firmar a mano cada hoja.
+            </span>
+              </div>
+              <button
+                  type="button"
+                  onClick={() => setModalFirmaAbierto(true)}
+                  className="shrink-0 px-4 py-2 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-semibold cursor-pointer"
+              >
+                Subir o Dibujar Firma
+              </button>
+            </div>
+        )}
 
         {error && (
             <div className="flex items-center gap-3 p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-base">
@@ -505,7 +602,11 @@ export default function SolicitudesView() {
               }`}
           >
             <FileSignature className="w-5 h-5" />
-            {rolActual === 'SOLICITANTE' ? 'Mis PECOSAs en Proceso' : 'Documentos por Firmar / Despachar'}
+            {rolActual === 'SOLICITANTE'
+                ? 'Mis PECOSAs en Proceso'
+                : rolActual === 'ABASTECIMIENTO'
+                    ? 'Documentos por Firmar'
+                    : 'Documentos por Firmar / Despachar'}
             <span
                 className={`px-2.5 py-0.5 rounded-full text-sm font-bold ${
                     tab === 'bandeja' ? 'bg-lime-400 text-[#064c32]' : 'bg-amber-100 text-amber-800'
@@ -547,137 +648,242 @@ export default function SolicitudesView() {
 
         {/* TAB: NUEVA SOLICITUD PECOSA */}
         {tab === 'nueva' ? (
-            <form
-                onSubmit={enviarSolicitud}
-                className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-6"
-            >
-              <div className="border-b border-slate-200 pb-4">
-                <h3 className="text-xl font-bold text-slate-900">Rellenar Pedido - Comprobante de Salida (PECOSA)</h3>
-                <p className="text-base text-slate-600">
-                  Área solicitante actual: <strong className="text-[#064c32]">{usuario?.nombreArea}</strong> ({usuario?.nombreCompleto})
-                </p>
-              </div>
-
-              {puedeElegirTercero && (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-200">
-                    <div>
-                      <label className="block text-base font-medium text-slate-700 mb-1">
-                        Área Destino (opcional, por defecto tu área)
-                      </label>
-                      <select
-                          value={idAreaDestino}
-                          onChange={(e) => setIdAreaDestino(e.target.value)}
-                          className="w-full px-4 py-3 rounded-xl border border-slate-300 bg-white text-base"
-                      >
-                        <option value="">Usar mi área ({usuario?.nombreArea})</option>
-                        {areas.map((a) => (
-                            <option key={a.idArea} value={a.idArea}>
-                              {a.nombre}
-                            </option>
-                        ))}
-                      </select>
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start min-w-0">
+              {/* Izquierda: Catálogo fácil de explorar y buscar */}
+              <div className="xl:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col min-w-0">
+                <div className="p-5 border-b border-slate-200 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Package className="w-5 h-5 text-[#064c32]" />
+                      <h3 className="text-lg font-bold text-slate-900">1. Catálogo de Bienes de Almacén</h3>
                     </div>
-                    <div>
-                      <label className="block text-base font-medium text-slate-700 mb-1">
-                        Personal Solicitante (opcional)
-                      </label>
-                      <select
-                          value={idPersonaSolicitante}
-                          onChange={(e) => setIdPersonaSolicitante(e.target.value)}
-                          className="w-full px-4 py-3 rounded-xl border border-slate-300 bg-white text-base"
-                      >
-                        <option value="">Usar mi usuario ({usuario?.nombreCompleto})</option>
-                        {personas.map((p) => (
-                            <option key={p.idPersona} value={p.idPersona}>
-                              {p.nombreCompleto} — {p.nombreArea}
-                            </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-              )}
-
-              {/* Agregar productos */}
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-                <p className="text-base font-semibold text-slate-800">Seleccionar Bienes Solicitados</p>
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                  <div className="flex gap-2">
-                    <div className="relative flex-1">
-                      <ScanBarcode className="w-5 h-5 text-[#064c32] absolute left-3.5 top-3.5" />
-                      <input
-                          type="text"
-                          placeholder="Escanear código QR / barras del bien..."
-                          value={codigoProductoEscaner}
-                          onChange={(e) => setCodigoProductoEscaner(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleEscanerProducto(e);
-                          }}
-                          className="w-full pl-11 pr-4 py-3 rounded-xl border-2 border-emerald-700/40 bg-white text-base"
-                      />
-                    </div>
-                    <button
-                        type="button"
-                        onClick={handleEscanerProducto}
-                        className="px-4 py-3 rounded-xl bg-emerald-700 text-white text-base font-semibold cursor-pointer"
-                    >
-                      Añadir
-                    </button>
+                    <span className="text-xs font-semibold px-2.5 py-1 rounded-lg bg-emerald-50 text-[#064c32]">
+                  {catalogoFiltrado.length} bien(es)
+                </span>
                   </div>
 
-                  <div className="flex gap-2">
+                  {/* Buscador escribible */}
+                  <div className="relative">
+                    <Search className="w-5 h-5 text-slate-400 absolute left-3.5 top-3.5" />
+                    <input
+                        type="text"
+                        placeholder="Escribe el producto que necesitas (ej. papel bond, lápiz, plumón, tóner)..."
+                        value={busquedaCatalogo}
+                        onChange={(e) => {
+                          setBusquedaCatalogo(e.target.value);
+                          pagCatalogo.reiniciarPagina();
+                        }}
+                        className="w-full pl-11 pr-10 py-3 rounded-xl border-2 border-slate-300 focus:border-[#064c32] focus:outline-none text-base"
+                    />
+                    {busquedaCatalogo && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                              setBusquedaCatalogo('');
+                              pagCatalogo.reiniciarPagina();
+                            }}
+                            className="absolute right-3 top-3.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                        >
+                          <X className="w-5 h-5" />
+                        </button>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center">
                     <select
-                        value={productoSeleccionado}
-                        onChange={(e) => setProductoSeleccionado(e.target.value)}
-                        className="flex-1 px-4 py-3 rounded-xl border border-slate-300 bg-white text-base"
+                        value={cuentaFiltroCatalogo}
+                        onChange={(e) => {
+                          setCuentaFiltroCatalogo(e.target.value);
+                          pagCatalogo.reiniciarPagina();
+                        }}
+                        className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm"
                     >
-                      <option value="">Selecciona un bien del catálogo...</option>
-                      {productos.map((p) => (
-                          <option key={p.idProducto} value={p.idProducto}>
-                            {p.codigoInterno} — {p.nombre} (Stock: {Number(p.stockGeneral).toFixed(2)} {p.abreviaturaUnidad || ''})
+                      <option value="TODAS">Todas las categorías / cuentas</option>
+                      {cuentasCatalogo.map((c) => (
+                          <option key={c.codigo} value={c.codigo}>
+                            {c.codigo} — {c.nombre}
                           </option>
                       ))}
                     </select>
-                    <button
-                        type="button"
-                        onClick={handleAgregarManual}
-                        className="inline-flex items-center gap-1.5 px-4 py-3 rounded-xl bg-[#064c32] text-white text-base font-semibold cursor-pointer"
-                    >
-                      <Plus className="w-5 h-5" /> Agregar
-                    </button>
+
+                    <label className="flex items-center gap-2 text-sm font-medium text-slate-700 shrink-0 cursor-pointer">
+                      <input
+                          type="checkbox"
+                          checked={soloDisponibles}
+                          onChange={(e) => {
+                            setSoloDisponibles(e.target.checked);
+                            pagCatalogo.reiniciarPagina();
+                          }}
+                          className="w-4 h-4 accent-[#064c32]"
+                      />
+                      Solo con stock disponible
+                    </label>
                   </div>
+
+                  {/* Pistola de barras: visible SOLO para Almacenero / Admin */}
+                  {esPersonalAlmacen && (
+                      <div className="flex gap-2 pt-1">
+                        <div className="relative flex-1 min-w-0">
+                          <ScanBarcode className="w-5 h-5 text-[#064c32] absolute left-3.5 top-3" />
+                          <input
+                              type="text"
+                              placeholder="Escáner USB (solo Almacén): disparar código..."
+                              value={codigoProductoEscaner}
+                              onChange={(e) => setCodigoProductoEscaner(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') handleEscanerProducto(e);
+                              }}
+                              className="w-full pl-11 pr-4 py-2.5 rounded-xl border border-emerald-700/40 bg-emerald-50/40 text-sm"
+                          />
+                        </div>
+                        <button
+                            type="button"
+                            onClick={handleEscanerProducto}
+                            className="px-4 py-2.5 rounded-xl bg-emerald-700 text-white text-sm font-semibold cursor-pointer"
+                        >
+                          Añadir
+                        </button>
+                      </div>
+                  )}
                 </div>
+
+                {/* Lista de bienes con botón rápido + Agregar */}
+                <div className="divide-y divide-slate-200">
+                  {pagCatalogo.itemsPaginados.length === 0 ? (
+                      <div className="p-8 text-center text-slate-500 text-base">
+                        No se encontraron bienes con "{busquedaCatalogo}". Prueba con otra palabra o desmarca "Solo con stock".
+                      </div>
+                  ) : (
+                      pagCatalogo.itemsPaginados.map((p) => {
+                        const enCarrito = itemsSolicitud.find((i) => i.idProducto === p.idProducto);
+                        const stockNum = Number(p.stockGeneral || 0);
+                        return (
+                            <div
+                                key={p.idProducto}
+                                className="p-4 hover:bg-slate-50 flex items-center justify-between gap-3"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-semibold text-base text-slate-900 leading-snug">
+                                  {p.nombre}
+                                </div>
+                                <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5">
+                                  <span className="font-mono font-bold text-[#064c32]">{p.codigoInterno}</span>
+                                  <span>· {p.nombreUnidad}</span>
+                                  {p.marcaSerie && <span>· {p.marcaSerie}</span>}
+                                  <span>· Cta. {p.codigoCuenta || '—'}</span>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-3 shrink-0">
+                        <span
+                            className={`px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap ${
+                                stockNum > 0 ? 'bg-emerald-50 text-[#064c32]' : 'bg-red-50 text-red-700'
+                            }`}
+                        >
+                          {stockNum > 0
+                              ? `${stockNum.toFixed(2)} ${p.abreviaturaUnidad || ''}`
+                              : 'Sin stock'}
+                        </span>
+
+                                <button
+                                    type="button"
+                                    onClick={() => agregarProductoASolicitud(p)}
+                                    className={`inline-flex items-center gap-1 px-3.5 py-2 rounded-xl text-sm font-semibold cursor-pointer whitespace-nowrap ${
+                                        enCarrito
+                                            ? 'bg-lime-400 text-[#064c32] hover:bg-lime-300'
+                                            : 'bg-[#064c32] text-white hover:bg-[#053b27]'
+                                    }`}
+                                >
+                                  <Plus className="w-4 h-4" />
+                                  {enCarrito ? `+1 (${Number(enCarrito.cantidadSolicitada)})` : 'Agregar'}
+                                </button>
+                              </div>
+                            </div>
+                        );
+                      })
+                  )}
+                </div>
+
+                <Paginacion
+                    paginaActual={pagCatalogo.paginaActual}
+                    totalPaginas={pagCatalogo.totalPaginas}
+                    totalRegistros={pagCatalogo.totalRegistros}
+                    porPagina={pagCatalogo.porPagina}
+                    desde={pagCatalogo.desde}
+                    hasta={pagCatalogo.hasta}
+                    onCambiarPagina={pagCatalogo.irAPagina}
+                    opcionesPorPagina={[8, 15, 25]}
+                    onCambiarPorPagina={pagCatalogo.cambiarPorPagina}
+                />
               </div>
 
-              <div className="overflow-x-auto border border-slate-200 rounded-xl">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                  <tr className="bg-slate-100 text-slate-700 text-sm uppercase">
-                    <th className="py-3 px-4">Bien Solicitado</th>
-                    <th className="py-3 px-4 text-right">Stock Actual</th>
-                    <th className="py-3 px-4 w-44">Cantidad Solicitada *</th>
-                    <th className="py-3 px-4 w-16"></th>
-                  </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200 text-base">
+              {/* Derecha: Resumen del pedido PECOSA a enviar */}
+              <form
+                  onSubmit={enviarSolicitud}
+                  className="xl:col-span-5 bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-5 xl:sticky xl:top-0 min-w-0"
+              >
+                <div className="border-b border-slate-200 pb-3">
+                  <h3 className="text-lg font-bold text-slate-900">2. Mi Pedido PECOSA ({itemsSolicitud.length})</h3>
+                  <p className="text-sm text-slate-600 mt-0.5">
+                    Área: <strong className="text-[#064c32]">{usuario?.nombreArea}</strong> · {usuario?.nombreCompleto}
+                  </p>
+                </div>
+
+                {esPersonalAlmacen && (
+                    <div className="space-y-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Área Destino (opcional)
+                        </label>
+                        <select
+                            value={idAreaDestino}
+                            onChange={(e) => setIdAreaDestino(e.target.value)}
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
+                        >
+                          <option value="">Usar mi área ({usuario?.nombreArea})</option>
+                          {areas.map((a) => (
+                              <option key={a.idArea} value={a.idArea}>
+                                {a.nombre}
+                              </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Personal Solicitante (opcional)
+                        </label>
+                        <select
+                            value={idPersonaSolicitante}
+                            onChange={(e) => setIdPersonaSolicitante(e.target.value)}
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm"
+                        >
+                          <option value="">Usar mi usuario ({usuario?.nombreCompleto})</option>
+                          {personas.map((p) => (
+                              <option key={p.idPersona} value={p.idPersona}>
+                                {p.nombreCompleto} — {p.nombreArea}
+                              </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                )}
+
+                {/* Lista de ítems elegidos */}
+                <div className="border border-slate-200 rounded-xl divide-y divide-slate-200 max-h-80 overflow-y-auto">
                   {itemsSolicitud.length === 0 ? (
-                      <tr>
-                        <td colSpan={4} className="py-6 text-center text-slate-500">
-                          Aún no has agregado bienes a tu pedido.
-                        </td>
-                      </tr>
+                      <div className="p-6 text-center text-sm text-slate-500">
+                        Haz clic en <strong>+ Agregar</strong> en el catálogo de la izquierda para armar tu pedido.
+                      </div>
                   ) : (
                       itemsSolicitud.map((it) => (
-                          <tr key={it.idProducto}>
-                            <td className="py-3 px-4">
-                              <div className="font-semibold">{it.nombre}</div>
-                              <div className="text-sm text-slate-500">
-                                {it.codigoInterno} · {it.unidad}
-                              </div>
-                            </td>
-                            <td className="py-3 px-4 text-right font-medium text-slate-700">
-                              {Number(it.stockGeneral).toFixed(2)} {it.unidad}
-                            </td>
-                            <td className="py-3 px-4">
+                          <div key={it.idProducto} className="p-3.5 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="font-semibold text-sm text-slate-900 truncate">{it.nombre}</p>
+                              <p className="text-xs text-slate-500">
+                                Disp.: {Number(it.stockGeneral).toFixed(2)} {it.unidad}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
                               <input
                                   type="number"
                                   step="0.01"
@@ -693,51 +899,70 @@ export default function SolicitudesView() {
                                           )
                                       )
                                   }
-                                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-base"
+                                  className="w-20 px-2.5 py-1.5 rounded-lg border border-slate-300 text-right text-sm font-semibold"
                               />
-                            </td>
-                            <td className="py-3 px-4 text-right">
                               <button
                                   type="button"
                                   onClick={() =>
                                       setItemsSolicitud((prev) => prev.filter((row) => row.idProducto !== it.idProducto))
                                   }
-                                  className="p-2 rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
+                                  className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
+                                  title="Quitar"
                               >
-                                <Trash2 className="w-5 h-5" />
+                                <Trash2 className="w-4 h-4" />
                               </button>
-                            </td>
-                          </tr>
+                            </div>
+                          </div>
                       ))
                   )}
-                  </tbody>
-                </table>
-              </div>
+                </div>
 
-              <div>
-                <label className="block text-base font-medium text-slate-700 mb-1">
-                  Justificación / Observaciones del Pedido
-                </label>
-                <textarea
-                    rows={2}
-                    placeholder="Ej. Material necesario para prácticas de laboratorio de la semana"
-                    value={observaciones}
-                    onChange={(e) => setObservaciones(e.target.value)}
-                    className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base"
-                />
-              </div>
+                <div>
+                  <label className="block text-sm font-semibold text-slate-700 mb-1">
+                    Justificación / Observaciones
+                  </label>
+                  <textarea
+                      rows={2}
+                      placeholder="Ej. Útiles para atención de usuarios en Biblioteca"
+                      value={observaciones}
+                      onChange={(e) => setObservaciones(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#064c32]"
+                  />
+                </div>
 
-              <div className="flex justify-end">
+                {/* Vista miniatura de la firma que se estampará */}
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-600">Firma que se aplicará:</p>
+                    {miFirma?.tieneFirma ? (
+                        <img
+                            src={miFirma.firmaImagen}
+                            alt="Mi firma"
+                            className="h-10 object-contain mt-1"
+                        />
+                    ) : (
+                        <p className="text-xs text-amber-700 mt-0.5">Solo nombre digital (sin imagen aún)</p>
+                    )}
+                  </div>
+                  <button
+                      type="button"
+                      onClick={() => setModalFirmaAbierto(true)}
+                      className="text-xs font-bold text-[#064c32] hover:underline shrink-0 cursor-pointer"
+                  >
+                    {miFirma?.tieneFirma ? 'Cambiar' : 'Subir firma'}
+                  </button>
+                </div>
+
                 <button
                     type="submit"
-                    disabled={procesando}
-                    className="inline-flex items-center gap-2 px-7 py-3.5 rounded-xl bg-[#064c32] hover:bg-[#053b27] disabled:opacity-60 text-white text-lg font-semibold cursor-pointer"
+                    disabled={procesando || itemsSolicitud.length === 0}
+                    className="w-full inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-xl bg-[#064c32] hover:bg-[#053b27] disabled:opacity-50 text-white text-base font-semibold cursor-pointer"
                 >
                   <FileSignature className="w-5 h-5" />
-                  {procesando ? 'Emitiendo PECOSA...' : 'Firmar como Solicitante y Enviar PECOSA'}
+                  {procesando ? 'Emitiendo PECOSA...' : 'Firmar y Enviar Solicitud PECOSA'}
                 </button>
-              </div>
-            </form>
+              </form>
+            </div>
         ) : (
             /* TAB BANDEJA O HISTORIAL */
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
@@ -761,7 +986,7 @@ export default function SolicitudesView() {
                           <tr>
                             <td colSpan={6} className="py-8 text-center text-slate-500">
                               {tab === 'bandeja'
-                                  ? 'No tienes documentos pendientes por firmar o despachar en este momento.'
+                                  ? 'No tienes documentos pendientes en este momento.'
                                   : 'Aún no se han emitido PECOSAs.'}
                             </td>
                           </tr>
@@ -854,7 +1079,7 @@ export default function SolicitudesView() {
             </div>
         )}
 
-        {/* MODAL DE DETALLE, FIRMAS, DESPACHO PEPS E IMPRESIÓN */}
+        {/* MODAL DE DETALLE, 4 FIRMAS CON IMAGEN, DESPACHO PEPS E IMPRESIÓN */}
         {pecosaActiva && (
             <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
               <div className="bg-white rounded-2xl max-w-4xl w-full p-6 shadow-xl space-y-6 max-h-[92vh] overflow-y-auto">
@@ -894,14 +1119,14 @@ export default function SolicitudesView() {
                   </div>
                 </div>
 
-                {/* Circuito de las 4 Firmas */}
+                {/* Circuito de las 4 Firmas con vista de imagen */}
                 <div>
                   <h4 className="text-base font-bold text-slate-800 mb-3">Circuito de Firmas Oficiales</h4>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                     {pecosaActiva.firmas.map((f) => (
                         <div
                             key={f.idPecosaFirma}
-                            className={`p-3.5 rounded-xl border ${
+                            className={`p-3.5 rounded-xl border flex flex-col justify-between ${
                                 f.estado === 'FIRMADO'
                                     ? 'bg-emerald-50 border-emerald-200'
                                     : f.estado === 'RECHAZADO'
@@ -909,7 +1134,7 @@ export default function SolicitudesView() {
                                         : 'bg-slate-50 border-slate-200'
                             }`}
                         >
-                          <div className="flex items-center justify-between mb-1">
+                          <div className="flex items-center justify-between mb-2">
                             <span className="text-xs font-bold tracking-wide text-slate-700">{f.rolFirma}</span>
                             {f.estado === 'FIRMADO' ? (
                                 <CheckCircle2 className="w-4 h-4 text-emerald-700" />
@@ -919,19 +1144,32 @@ export default function SolicitudesView() {
                                 <Clock className="w-4 h-4 text-slate-400" />
                             )}
                           </div>
-                          <p className="text-sm font-semibold text-slate-900">
-                            {f.firmanteNombre || 'Pendiente de firma'}
-                          </p>
-                          <p className="text-xs text-slate-500 mt-0.5">
-                            {f.fechaFirma ? formatearFechaHora(f.fechaFirma) : 'En espera'}
-                          </p>
-                          {f.observacion && <p className="text-xs text-slate-700 mt-1 italic">"{f.observacion}"</p>}
+
+                          {f.estado === 'FIRMADO' && f.firmaImagen && (
+                              <div className="bg-white/90 rounded-lg p-1.5 mb-2 flex items-center justify-center border border-emerald-200/70">
+                                <img
+                                    src={f.firmaImagen}
+                                    alt={`Firma ${f.rolFirma}`}
+                                    className="max-h-12 object-contain"
+                                />
+                              </div>
+                          )}
+
+                          <div>
+                            <p className="text-sm font-semibold text-slate-900">
+                              {f.firmanteNombre || 'Pendiente de firma'}
+                            </p>
+                            <p className="text-xs text-slate-500 mt-0.5">
+                              {f.fechaFirma ? formatearFechaHora(f.fechaFirma) : 'En espera'}
+                            </p>
+                            {f.observacion && <p className="text-xs text-slate-700 mt-1 italic">"{f.observacion}"</p>}
+                          </div>
                         </div>
                     ))}
                   </div>
                 </div>
 
-                {/* Tabla de ítems (o editor de cantidades si toca Despachar PEPS) */}
+                {/* Tabla de ítems */}
                 <div>
                   <h4 className="text-base font-bold text-slate-800 mb-2">Detalle de Bienes</h4>
                   <div className="overflow-x-auto border border-slate-200 rounded-xl">
@@ -1073,7 +1311,7 @@ export default function SolicitudesView() {
                       onClick={() => imprimirPecosaOficial(pecosaActiva)}
                       className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl border-2 border-[#064c32] text-[#064c32] hover:bg-emerald-50 text-base font-semibold cursor-pointer"
                   >
-                    <Printer className="w-5 h-5" /> Imprimir Formato PECOSA
+                    <Printer className="w-5 h-5" /> Imprimir PECOSA (con firmas)
                   </button>
                   <button
                       type="button"
@@ -1086,6 +1324,13 @@ export default function SolicitudesView() {
               </div>
             </div>
         )}
+
+        {/* Modal para subir o dibujar Mi Firma */}
+        <MiFirmaModal
+            abierto={modalFirmaAbierto}
+            onCerrar={() => setModalFirmaAbierto(false)}
+            onActualizada={(nueva) => setMiFirma(nueva)}
+        />
       </div>
   );
 }
