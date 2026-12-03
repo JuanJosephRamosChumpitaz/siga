@@ -1,39 +1,52 @@
 services:
   db:
     image: mysql:8.0
-    container_name: siga-mysql
-    restart: always
+    container_name: siga_db
+    restart: unless-stopped
     environment:
+      MYSQL_ROOT_PASSWORD: siga_root_2026
       MYSQL_DATABASE: pecosa
-      MYSQL_ROOT_PASSWORD: root
+      TZ: America/Lima
+    volumes:
+      - siga_mysql_data:/var/lib/mysql
+      - ./docker/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
     ports:
       - "3307:3306"
-    volumes:
-      - mysql_data:/var/lib/mysql
-      - ./backup_pecosa.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-psiga_root_2026"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
 
   backend:
-    build: ./backend
-    container_name: siga-backend
-    restart: always
+    build:
+      context: ./backend
+      dockerfile: dockerfile
+    image: siga-backend:local
+    container_name: siga_backend
+    restart: unless-stopped
     depends_on:
-      - db
+      db:
+        condition: service_healthy
     environment:
-      SPRING_DATASOURCE_URL: jdbc:mysql://db:3306/pecosa?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=America/Lima
+      SPRING_DATASOURCE_URL: jdbc:mysql://db:3306/pecosa?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=America/Lima&characterEncoding=UTF-8
       SPRING_DATASOURCE_USERNAME: root
-      SPRING_DATASOURCE_PASSWORD: root
-      SPRING_PROFILES_ACTIVE: dev
+      SPRING_DATASOURCE_PASSWORD: siga_root_2026
+      TZ: America/Lima
     ports:
       - "8080:8080"
 
   frontend:
-    build: ./frontend
-    container_name: siga-frontend
-    restart: always
+    build:
+      context: ./frontend
+      dockerfile: dockerfile
+    image: siga-frontend:local
+    container_name: siga_frontend
+    restart: unless-stopped
     depends_on:
       - backend
     ports:
-      - "80:80"
+      - "5173:80"
 
 volumes:
-  mysql_data:
+  siga_mysql_data:

@@ -1,9 +1,7 @@
 package com.siga.backend.repository;
 
 import com.siga.backend.model.Lote;
-import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -38,9 +36,16 @@ public interface LoteRepository extends JpaRepository<Lote, Integer> {
             "FROM Lote l WHERE l.idproducto.id = :idProducto AND l.cantidadRestante > 0")
     BigDecimal calcularSaldoValorizadoPorProducto(@Param("idProducto") Integer idProducto);
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT l FROM Lote l " +
             "WHERE l.idproducto.id = :idProducto AND l.cantidadRestante > 0 " +
             "ORDER BY l.fechaIngreso ASC, l.id ASC")
     List<Lote> findDisponiblesPeps(@Param("idProducto") Integer idProducto);
+
+    @Query("SELECT l FROM Lote l " +
+            "JOIN FETCH l.idproducto p " +
+            "LEFT JOIN FETCH l.notaEntrada " +
+            "LEFT JOIN FETCH l.proveedorEntidad " +
+            "WHERE p.id = :idProducto " +
+            "ORDER BY l.fechaIngreso DESC, l.id DESC")
+    List<Lote> findByProductoIdWithDetails(@Param("idProducto") Integer idProducto);
 }

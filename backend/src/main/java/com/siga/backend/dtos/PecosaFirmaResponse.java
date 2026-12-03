@@ -10,5 +10,6 @@ public record PecosaFirmaResponse(
         String firmanteNombre,
         String firmanteCargo,
         LocalDateTime fechaFirma,
-        String observacion
+        String observacion,
+        String firmaImagen
 ) {}

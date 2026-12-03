@@ -32,4 +32,8 @@ public class Persona {
 
     @Column(name = "activo", nullable = false)
     private Boolean activo = true;
+
+    @Lob
+    @Column(name = "firma_imagen", columnDefinition = "MEDIUMTEXT")
+    private String firmaImagen;
 }

@@ -1,10 +1,15 @@
+
 import { useEffect, useState } from 'react';
 import { Truck, Ruler, Plus, Pencil, Power, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { catalogoService } from '../services/catalogoService';
 import { usePaginacion } from '../hooks/usepaginacion';
 import Paginacion from '../components/ui/paginacion';
+import { useAuth } from '../context/auth';
 
 export default function AlmacenesCatalogosView() {
+    const { usuario } = useAuth();
+    const esAbastecimiento = usuario?.rol?.toUpperCase() === 'ABASTECIMIENTO';
+
     const [tab, setTab] = useState('proveedores');
     const [proveedores, setProveedores] = useState([]);
     const [unidades, setUnidades] = useState([]);
@@ -30,6 +35,7 @@ export default function AlmacenesCatalogosView() {
                 catalogoService.listarProveedores(),
                 catalogoService.listarUnidades(),
             ]);
+
             setProveedores(provData);
             setUnidades(uniData);
         } catch (err) {
@@ -57,6 +63,7 @@ export default function AlmacenesCatalogosView() {
     // --- PROVEEDORES ---
     const guardarProveedor = async (e) => {
         e.preventDefault();
+
         try {
             if (provEditId) {
                 await catalogoService.actualizarProveedor(provEditId, provForm);
@@ -65,6 +72,7 @@ export default function AlmacenesCatalogosView() {
                 await catalogoService.crearProveedor(provForm);
                 notificar('Proveedor registrado correctamente.');
             }
+
             setProvEditId(null);
             setProvForm({ ruc: '', razonSocial: '', direccion: '', telefono: '', email: '' });
             await cargarTodo();
@@ -86,6 +94,7 @@ export default function AlmacenesCatalogosView() {
     // --- UNIDADES ---
     const guardarUnidad = async (e) => {
         e.preventDefault();
+
         try {
             if (unidadEditId) {
                 await catalogoService.actualizarUnidad(unidadEditId, unidadForm);
@@ -94,6 +103,7 @@ export default function AlmacenesCatalogosView() {
                 await catalogoService.crearUnidad(unidadForm);
                 notificar('Unidad de medida registrada.');
             }
+
             setUnidadEditId(null);
             setUnidadForm({ nombre: '', abreviatura: '' });
             await cargarTodo();
@@ -118,9 +128,13 @@ export default function AlmacenesCatalogosView() {
     return (
         <div className="space-y-6">
             <div>
-                <h2 className="text-3xl font-bold text-[#064c32]">Proveedores y Unidades de Medida</h2>
+                <h2 className="text-3xl font-bold text-[#064c32]">
+                    {esAbastecimiento ? 'Padrón de Proveedores' : 'Proveedores y Unidades de Medida'}
+                </h2>
                 <p className="text-base text-slate-600 mt-1">
-                    Registra proveedores para las Notas de Entrada (NEA) y unidades de medida para el catálogo de bienes.
+                    {esAbastecimiento
+                        ? 'Administra el directorio de proveedores (RUC, razón social y contacto) para las órdenes de compra.'
+                        : 'Registra proveedores para las Notas de Entrada (NEA) y unidades de medida para el catálogo de bienes.'}
                 </p>
             </div>
 
@@ -152,18 +166,20 @@ export default function AlmacenesCatalogosView() {
                     Proveedores ({proveedores.length})
                 </button>
 
-                <button
-                    type="button"
-                    onClick={() => setTab('unidades')}
-                    className={`flex items-center gap-2 px-5 py-3 rounded-xl text-base font-semibold cursor-pointer ${
-                        tab === 'unidades'
-                            ? 'bg-[#064c32] text-white'
-                            : 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-100'
-                    }`}
-                >
-                    <Ruler className="w-5 h-5" />
-                    Unidades de Medida ({unidades.length})
-                </button>
+                {!esAbastecimiento && (
+                    <button
+                        type="button"
+                        onClick={() => setTab('unidades')}
+                        className={`flex items-center gap-2 px-5 py-3 rounded-xl text-base font-semibold cursor-pointer ${
+                            tab === 'unidades'
+                                ? 'bg-[#064c32] text-white'
+                                : 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-100'
+                        }`}
+                    >
+                        <Ruler className="w-5 h-5" />
+                        Unidades de Medida ({unidades.length})
+                    </button>
+                )}
             </div>
 
             {cargando ? (
@@ -181,8 +197,11 @@ export default function AlmacenesCatalogosView() {
                                 <h3 className="text-xl font-bold text-slate-900">
                                     {provEditId ? 'Editar Proveedor' : 'Nuevo Proveedor'}
                                 </h3>
+
                                 <div>
-                                    <label className="block text-base font-medium text-slate-700 mb-1">RUC (11 dígitos) *</label>
+                                    <label className="block text-base font-medium text-slate-700 mb-1">
+                                        RUC (11 dígitos) *
+                                    </label>
                                     <input
                                         type="text"
                                         required
@@ -194,8 +213,11 @@ export default function AlmacenesCatalogosView() {
                                         className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base focus:outline-none focus:ring-2 focus:ring-[#064c32]"
                                     />
                                 </div>
+
                                 <div>
-                                    <label className="block text-base font-medium text-slate-700 mb-1">Razón Social *</label>
+                                    <label className="block text-base font-medium text-slate-700 mb-1">
+                                        Razón Social *
+                                    </label>
                                     <input
                                         type="text"
                                         required
@@ -205,8 +227,11 @@ export default function AlmacenesCatalogosView() {
                                         className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base focus:outline-none focus:ring-2 focus:ring-[#064c32]"
                                     />
                                 </div>
+
                                 <div>
-                                    <label className="block text-base font-medium text-slate-700 mb-1">Dirección</label>
+                                    <label className="block text-base font-medium text-slate-700 mb-1">
+                                        Dirección
+                                    </label>
                                     <input
                                         type="text"
                                         value={provForm.direccion}
@@ -214,9 +239,12 @@ export default function AlmacenesCatalogosView() {
                                         className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base focus:outline-none focus:ring-2 focus:ring-[#064c32]"
                                     />
                                 </div>
+
                                 <div className="grid grid-cols-2 gap-3">
                                     <div>
-                                        <label className="block text-base font-medium text-slate-700 mb-1">Teléfono</label>
+                                        <label className="block text-base font-medium text-slate-700 mb-1">
+                                            Teléfono
+                                        </label>
                                         <input
                                             type="text"
                                             value={provForm.telefono}
@@ -224,8 +252,11 @@ export default function AlmacenesCatalogosView() {
                                             className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base focus:outline-none focus:ring-2 focus:ring-[#064c32]"
                                         />
                                     </div>
+
                                     <div>
-                                        <label className="block text-base font-medium text-slate-700 mb-1">Correo</label>
+                                        <label className="block text-base font-medium text-slate-700 mb-1">
+                                            Correo
+                                        </label>
                                         <input
                                             type="email"
                                             value={provForm.email}
@@ -234,6 +265,7 @@ export default function AlmacenesCatalogosView() {
                                         />
                                     </div>
                                 </div>
+
                                 <div className="flex gap-2">
                                     <button
                                         type="submit"
@@ -242,12 +274,19 @@ export default function AlmacenesCatalogosView() {
                                         <Plus className="w-5 h-5" />
                                         {provEditId ? 'Actualizar' : 'Guardar Proveedor'}
                                     </button>
+
                                     {provEditId && (
                                         <button
                                             type="button"
                                             onClick={() => {
                                                 setProvEditId(null);
-                                                setProvForm({ ruc: '', razonSocial: '', direccion: '', telefono: '', email: '' });
+                                                setProvForm({
+                                                    ruc: '',
+                                                    razonSocial: '',
+                                                    direccion: '',
+                                                    telefono: '',
+                                                    email: '',
+                                                });
                                             }}
                                             className="px-4 py-3 rounded-xl border border-slate-300 text-base font-medium cursor-pointer"
                                         >
@@ -269,6 +308,7 @@ export default function AlmacenesCatalogosView() {
                                             <th className="py-3.5 px-4 text-right">Acciones</th>
                                         </tr>
                                         </thead>
+
                                         <tbody className="divide-y divide-slate-200 text-base">
                                         {pagProveedores.itemsPaginados.length === 0 ? (
                                             <tr>
@@ -280,23 +320,31 @@ export default function AlmacenesCatalogosView() {
                                             pagProveedores.itemsPaginados.map((p) => (
                                                 <tr key={p.idProveedor} className="hover:bg-slate-50">
                                                     <td className="py-3.5 px-4 font-mono">{p.ruc}</td>
+
                                                     <td className="py-3.5 px-4">
                                                         <div className="font-semibold">{p.razonSocial}</div>
-                                                        <div className="text-sm text-slate-500">{p.direccion || 'Sin dirección'}</div>
+                                                        <div className="text-sm text-slate-500">
+                                                            {p.direccion || 'Sin dirección'}
+                                                        </div>
                                                     </td>
+
                                                     <td className="py-3.5 px-4 text-sm text-slate-700">
                                                         <div>{p.telefono || '—'}</div>
                                                         <div className="text-slate-500">{p.email || ''}</div>
                                                     </td>
+
                                                     <td className="py-3.5 px-4">
-                              <span
-                                  className={`px-3 py-1 rounded-full text-sm font-semibold ${
-                                      p.activo ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'
-                                  }`}
-                              >
-                                {p.activo ? 'Activo' : 'Inactivo'}
-                              </span>
+                                                            <span
+                                                                className={`px-3 py-1 rounded-full text-sm font-semibold ${
+                                                                    p.activo
+                                                                        ? 'bg-emerald-100 text-emerald-800'
+                                                                        : 'bg-slate-200 text-slate-700'
+                                                                }`}
+                                                            >
+                                                                {p.activo ? 'Activo' : 'Inactivo'}
+                                                            </span>
                                                     </td>
+
                                                     <td className="py-3.5 px-4 text-right space-x-2 whitespace-nowrap">
                                                         <button
                                                             type="button"
@@ -314,6 +362,7 @@ export default function AlmacenesCatalogosView() {
                                                         >
                                                             <Pencil className="w-4 h-4" /> Editar
                                                         </button>
+
                                                         <button
                                                             type="button"
                                                             onClick={() => toggleProveedor(p)}
@@ -343,7 +392,7 @@ export default function AlmacenesCatalogosView() {
                         </div>
                     )}
 
-                    {tab === 'unidades' && (
+                    {tab === 'unidades' && !esAbastecimiento && (
                         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
                             <form
                                 onSubmit={guardarUnidad}
@@ -352,8 +401,11 @@ export default function AlmacenesCatalogosView() {
                                 <h3 className="text-xl font-bold text-slate-900">
                                     {unidadEditId ? 'Editar Unidad' : 'Nueva Unidad de Medida'}
                                 </h3>
+
                                 <div>
-                                    <label className="block text-base font-medium text-slate-700 mb-1">Nombre *</label>
+                                    <label className="block text-base font-medium text-slate-700 mb-1">
+                                        Nombre *
+                                    </label>
                                     <input
                                         type="text"
                                         required
@@ -363,8 +415,11 @@ export default function AlmacenesCatalogosView() {
                                         className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base focus:outline-none focus:ring-2 focus:ring-[#064c32]"
                                     />
                                 </div>
+
                                 <div>
-                                    <label className="block text-base font-medium text-slate-700 mb-1">Abreviatura</label>
+                                    <label className="block text-base font-medium text-slate-700 mb-1">
+                                        Abreviatura
+                                    </label>
                                     <input
                                         type="text"
                                         maxLength={15}
@@ -374,6 +429,7 @@ export default function AlmacenesCatalogosView() {
                                         className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base focus:outline-none focus:ring-2 focus:ring-[#064c32]"
                                     />
                                 </div>
+
                                 <div className="flex gap-2">
                                     <button
                                         type="submit"
@@ -382,6 +438,7 @@ export default function AlmacenesCatalogosView() {
                                         <Plus className="w-5 h-5" />
                                         {unidadEditId ? 'Actualizar' : 'Guardar Unidad'}
                                     </button>
+
                                     {unidadEditId && (
                                         <button
                                             type="button"
@@ -408,6 +465,7 @@ export default function AlmacenesCatalogosView() {
                                             <th className="py-3.5 px-4 text-right">Acciones</th>
                                         </tr>
                                         </thead>
+
                                         <tbody className="divide-y divide-slate-200 text-base">
                                         {pagUnidades.itemsPaginados.length === 0 ? (
                                             <tr>
@@ -419,27 +477,37 @@ export default function AlmacenesCatalogosView() {
                                             pagUnidades.itemsPaginados.map((u) => (
                                                 <tr key={u.idUnidad} className="hover:bg-slate-50">
                                                     <td className="py-3.5 px-4 font-semibold">{u.nombre}</td>
-                                                    <td className="py-3.5 px-4 font-mono text-slate-600">{u.abreviatura || '—'}</td>
-                                                    <td className="py-3.5 px-4">
-                              <span
-                                  className={`px-3 py-1 rounded-full text-sm font-semibold ${
-                                      u.activo ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'
-                                  }`}
-                              >
-                                {u.activo ? 'Activa' : 'Inactiva'}
-                              </span>
+                                                    <td className="py-3.5 px-4 font-mono text-slate-600">
+                                                        {u.abreviatura || '—'}
                                                     </td>
+
+                                                    <td className="py-3.5 px-4">
+                                                            <span
+                                                                className={`px-3 py-1 rounded-full text-sm font-semibold ${
+                                                                    u.activo
+                                                                        ? 'bg-emerald-100 text-emerald-800'
+                                                                        : 'bg-slate-200 text-slate-700'
+                                                                }`}
+                                                            >
+                                                                {u.activo ? 'Activa' : 'Inactiva'}
+                                                            </span>
+                                                    </td>
+
                                                     <td className="py-3.5 px-4 text-right space-x-2 whitespace-nowrap">
                                                         <button
                                                             type="button"
                                                             onClick={() => {
                                                                 setUnidadEditId(u.idUnidad);
-                                                                setUnidadForm({ nombre: u.nombre, abreviatura: u.abreviatura || '' });
+                                                                setUnidadForm({
+                                                                    nombre: u.nombre,
+                                                                    abreviatura: u.abreviatura || '',
+                                                                });
                                                             }}
                                                             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 text-sm font-medium hover:bg-slate-100 cursor-pointer"
                                                         >
                                                             <Pencil className="w-4 h-4" /> Editar
                                                         </button>
+
                                                         <button
                                                             type="button"
                                                             onClick={() => toggleUnidad(u)}

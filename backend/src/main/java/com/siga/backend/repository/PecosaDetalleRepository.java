@@ -26,4 +26,14 @@ public interface PecosaDetalleRepository extends JpaRepository<PecosaDetalle, In
             "WHERE d.idpecosa.id = :idPecosa " +
             "ORDER BY d.id ASC")
     List<PecosaDetalle> findByPecosaIdWithDetails(@Param("idPecosa") Integer idPecosa);
+
+    @Query("SELECT d FROM PecosaDetalle d " +
+            "JOIN FETCH d.idpecosa pec " +
+            "LEFT JOIN FETCH pec.idarea " +
+            "LEFT JOIN FETCH pec.idpersonaSolicitante " +
+            "LEFT JOIN FETCH pec.idpersonaAlmacenista " +
+            "LEFT JOIN FETCH d.idlote " +
+            "WHERE d.idproducto.id = :idProducto " +
+            "ORDER BY pec.fechaEmision DESC, d.id DESC")
+    List<PecosaDetalle> findByProductoIdWithPecosa(@Param("idProducto") Integer idProducto);
 }

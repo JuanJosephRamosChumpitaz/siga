@@ -1,5 +1,14 @@
-import { useEffect, useState } from 'react';
-import { Printer, Download, ClipboardList, FileSpreadsheet, AlertCircle } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Printer,
+  Download,
+  ClipboardList,
+  FileSpreadsheet,
+  AlertCircle,
+  Search,
+  ScanBarcode,
+  X,
+} from 'lucide-react';
 import { catalogoService } from '../services/catalogoService';
 import { reporteService } from '../services/reporteService';
 import { usePaginacion } from '../hooks/usepaginacion';
@@ -15,6 +24,11 @@ function formatearFecha(iso) {
 export default function KardexView() {
   const [productos, setProductos] = useState([]);
   const [idProducto, setIdProducto] = useState('');
+  const [busquedaProducto, setBusquedaProducto] = useState('');
+  const [mostrarSugerencias, setMostrarSugerencias] = useState(false);
+  const [codigoEscaner, setCodigoEscaner] = useState('');
+  const buscadorRef = useRef(null);
+
   const [desde, setDesde] = useState('');
   const [hasta, setHasta] = useState('');
   const [modoVista, setModoVista] = useState('valorado'); // 'valorado' | 'control_visible'
@@ -28,6 +42,16 @@ export default function KardexView() {
         .listarProductos(false)
         .then((data) => setProductos(data))
         .catch(() => setError('No se pudo cargar la lista de bienes.'));
+  }, []);
+
+  useEffect(() => {
+    const manejarClickFuera = (e) => {
+      if (buscadorRef.current && !buscadorRef.current.contains(e.target)) {
+        setMostrarSugerencias(false);
+      }
+    };
+    document.addEventListener('mousedown', manejarClickFuera);
+    return () => document.removeEventListener('mousedown', manejarClickFuera);
   }, []);
 
   useEffect(() => {
@@ -45,6 +69,41 @@ export default function KardexView() {
   }, [idProducto, desde, hasta]);
 
   const pag = usePaginacion(kardex?.movimientos || [], 15);
+
+  const sugerenciasProductos = useMemo(() => {
+    const q = busquedaProducto.trim().toLowerCase();
+    const filtrados = q
+        ? productos.filter(
+            (p) =>
+                (p.nombre || '').toLowerCase().includes(q) ||
+                (p.codigoInterno || '').toLowerCase().includes(q) ||
+                (p.codigoBarra || '').toLowerCase().includes(q) ||
+                (p.codigoCuenta || '').toLowerCase().includes(q)
+        )
+        : productos;
+    return filtrados.slice(0, 12);
+  }, [productos, busquedaProducto]);
+
+  const seleccionarProducto = (prod) => {
+    if (!prod) return;
+    setIdProducto(String(prod.idProducto));
+    setBusquedaProducto(`${prod.codigoInterno || `ID-${prod.idProducto}`} — ${prod.nombre}`);
+    setMostrarSugerencias(false);
+    pag.reiniciarPagina();
+  };
+
+  const buscarPorCodigoBarras = async (e) => {
+    e.preventDefault();
+    if (!codigoEscaner.trim()) return;
+    setError('');
+    try {
+      const prod = await catalogoService.buscarProductoPorCodigo(codigoEscaner.trim());
+      seleccionarProducto(prod);
+      setCodigoEscaner('');
+    } catch (err) {
+      setError(err.response?.data?.message || `No se encontró ningún producto con el código "${codigoEscaner}".`);
+    }
+  };
 
   const exportarCsv = () => {
     if (!kardex) return;
@@ -88,9 +147,9 @@ export default function KardexView() {
     URL.revokeObjectURL(url);
   };
 
-  // Impresión formato "EXISTENCIAS VALORADAS DE ALMACÉN" (ficha oficial IESTP Cañete)
   const imprimirExistenciasValoradas = () => {
     if (!kardex) return;
+    const escudoIestp = `${window.location.origin}/img/escudo-iestp.png`;
     const filas = kardex.movimientos
         .map(
             (m) => `
@@ -121,7 +180,9 @@ export default function KardexView() {
           <style>
             @page { size: landscape; margin: 12mm; }
             body { font-family: Arial, sans-serif; color: #111; font-size: 12px; }
-            h2 { text-align: center; margin: 0 0 12px; font-size: 16px; letter-spacing: 0.5px; }
+            .top { display: flex; align-items: center; justify-content: center; gap: 12px; margin-bottom: 10px; }
+            .top img { height: 44px; object-fit: contain; }
+            h2 { margin: 0; font-size: 16px; letter-spacing: 0.5px; }
             .cab { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
             .cab td { padding: 4px 6px; }
             .tabla { width: 100%; border-collapse: collapse; font-size: 11px; }
@@ -130,7 +191,10 @@ export default function KardexView() {
           </style>
         </head>
         <body>
-          <h2>EXISTENCIAS VALORADAS DE ALMACÉN (MÉTODO PEPS) — IESTP CAÑETE</h2>
+          <div class="top">
+            <img src="${escudoIestp}" alt="Escudo IESTP" onerror="this.style.display='none'" />
+            <h2>EXISTENCIAS VALORADAS DE ALMACÉN (MÉTODO PEPS) — IESTP CAÑETE</h2>
+          </div>
           <table class="cab">
             <tr>
               <td><strong>ARTÍCULO:</strong> ${kardex.nombreProducto} (${kardex.codigoInterno || ''})</td>
@@ -173,7 +237,6 @@ export default function KardexView() {
     ventana.document.close();
   };
 
-  // Impresión formato "CONTROL VISIBLE" (tarjeta diaria sin precios para estante)
   const imprimirControlVisible = () => {
     if (!kardex) return;
     const filas = kardex.movimientos
@@ -232,7 +295,7 @@ export default function KardexView() {
   };
 
   return (
-      <div className="space-y-6">
+      <div className="space-y-6 min-w-0">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div>
             <h2 className="text-3xl font-bold text-[#064c32]">Kardex Valorizado (PEPS) y Control Visible</h2>
@@ -275,49 +338,133 @@ export default function KardexView() {
             </div>
         )}
 
-        {/* Filtros */}
-        <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
-          <div className="md:col-span-2">
-            <label className="block text-base font-medium text-slate-700 mb-1">Producto / Bien *</label>
-            <select
-                value={idProducto}
-                onChange={(e) => {
-                  setIdProducto(e.target.value);
-                  pag.reiniciarPagina();
-                }}
-                className="w-full px-4 py-3 rounded-xl border border-slate-300 bg-white text-base"
-            >
-              <option value="">Selecciona un bien para consultar su Kardex...</option>
-              {productos.map((p) => (
-                  <option key={p.idProducto} value={p.idProducto}>
-                    {p.codigoInterno} — {p.nombre} ({p.nombreUnidad})
-                  </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-base font-medium text-slate-700 mb-1">Fecha desde</label>
-            <input
-                type="date"
-                value={desde}
-                onChange={(e) => {
-                  setDesde(e.target.value);
-                  pag.reiniciarPagina();
-                }}
-                className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base"
-            />
-          </div>
-          <div>
-            <label className="block text-base font-medium text-slate-700 mb-1">Fecha hasta</label>
-            <input
-                type="date"
-                value={hasta}
-                onChange={(e) => {
-                  setHasta(e.target.value);
-                  pag.reiniciarPagina();
-                }}
-                className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base"
-            />
+        {/* Filtros: Escáner + Buscador escribible + Fechas */}
+        <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
+            {/* Buscador predictivo escribible */}
+            <div ref={buscadorRef} className="lg:col-span-5 relative min-w-0">
+              <label className="block text-sm font-semibold text-slate-700 mb-1">
+                Buscar Producto / Bien (escribe nombre o código) *
+              </label>
+              <div className="relative">
+                <Search className="w-5 h-5 text-slate-400 absolute left-3.5 top-3" />
+                <input
+                    type="text"
+                    placeholder="Ej. papel bond, aceite, ART-0101, lápiz..."
+                    value={busquedaProducto}
+                    onFocus={() => setMostrarSugerencias(true)}
+                    onChange={(e) => {
+                      setBusquedaProducto(e.target.value);
+                      setMostrarSugerencias(true);
+                      if (!e.target.value.trim()) setIdProducto('');
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (sugerenciasProductos.length > 0) {
+                          seleccionarProducto(sugerenciasProductos[0]);
+                        }
+                      }
+                    }}
+                    className="w-full pl-11 pr-10 py-2.5 rounded-xl border border-slate-300 bg-white text-base focus:outline-none focus:ring-2 focus:ring-[#064c32]"
+                />
+                {busquedaProducto && (
+                    <button
+                        type="button"
+                        onClick={() => {
+                          setBusquedaProducto('');
+                          setIdProducto('');
+                        }}
+                        className="absolute right-3 top-3 text-slate-400 hover:text-slate-600 cursor-pointer"
+                        title="Limpiar"
+                    >
+                      <X className="w-5 h-5" />
+                    </button>
+                )}
+              </div>
+
+              {mostrarSugerencias && (
+                  <div className="absolute z-30 left-0 right-0 mt-1.5 bg-white rounded-xl border border-slate-200 shadow-xl max-h-72 overflow-y-auto divide-y divide-slate-100">
+                    {sugerenciasProductos.length === 0 ? (
+                        <div className="p-4 text-sm text-slate-500 text-center">
+                          No se encontraron bienes con "{busquedaProducto}".
+                        </div>
+                    ) : (
+                        sugerenciasProductos.map((p) => (
+                            <button
+                                key={p.idProducto}
+                                type="button"
+                                onClick={() => seleccionarProducto(p)}
+                                className="w-full text-left px-4 py-2.5 hover:bg-emerald-50 flex items-center justify-between gap-2 cursor-pointer"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-semibold text-slate-900 truncate">{p.nombre}</div>
+                                <div className="text-xs text-slate-500 truncate">
+                                  <span className="font-mono font-bold text-[#064c32]">{p.codigoInterno}</span>
+                                  {p.codigoBarra ? ` · Barras: ${p.codigoBarra}` : ''} · {p.nombreUnidad}
+                                </div>
+                              </div>
+                              <span className="shrink-0 text-xs font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">
+                        {Number(p.stockGeneral).toFixed(2)}
+                      </span>
+                            </button>
+                        ))
+                    )}
+                  </div>
+              )}
+            </div>
+
+            {/* Escáner USB de código de barras / QR */}
+            <form onSubmit={buscarPorCodigoBarras} className="lg:col-span-3 min-w-0">
+              <label className="block text-sm font-semibold text-slate-700 mb-1">
+                Escanear Código de Barras / QR
+              </label>
+              <div className="flex gap-1.5">
+                <div className="relative flex-1 min-w-0">
+                  <ScanBarcode className="w-5 h-5 text-[#064c32] absolute left-3 top-3" />
+                  <input
+                      type="text"
+                      placeholder="Disparar lector..."
+                      value={codigoEscaner}
+                      onChange={(e) => setCodigoEscaner(e.target.value)}
+                      className="w-full pl-10 pr-3 py-2.5 rounded-xl border-2 border-emerald-700/40 bg-white text-base focus:outline-none focus:border-[#064c32]"
+                  />
+                </div>
+                <button
+                    type="submit"
+                    className="shrink-0 px-3.5 py-2.5 rounded-xl bg-[#064c32] text-white text-sm font-semibold hover:bg-[#053b27] cursor-pointer"
+                >
+                  Ir
+                </button>
+              </div>
+            </form>
+
+            {/* Fechas */}
+            <div className="lg:col-span-2 min-w-0">
+              <label className="block text-sm font-semibold text-slate-700 mb-1">Fecha desde</label>
+              <input
+                  type="date"
+                  value={desde}
+                  onChange={(e) => {
+                    setDesde(e.target.value);
+                    pag.reiniciarPagina();
+                  }}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-base"
+              />
+            </div>
+
+            <div className="lg:col-span-2 min-w-0">
+              <label className="block text-sm font-semibold text-slate-700 mb-1">Fecha hasta</label>
+              <input
+                  type="date"
+                  value={hasta}
+                  onChange={(e) => {
+                    setHasta(e.target.value);
+                    pag.reiniciarPagina();
+                  }}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-base"
+              />
+            </div>
           </div>
         </div>
 
@@ -365,7 +512,7 @@ export default function KardexView() {
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
           {!idProducto ? (
               <div className="p-12 text-center text-lg text-slate-500">
-                Selecciona un producto en la parte superior para visualizar su Kardex PEPS o su Control Visible.
+                Escribe el nombre de un producto o dispara su código de barras arriba para consultar su Kardex PEPS o Control Visible.
               </div>
           ) : cargando ? (
               <div className="p-12 text-center text-lg text-slate-500">Consultando movimientos...</div>
@@ -449,7 +596,6 @@ export default function KardexView() {
               </>
           ) : (
               kardex && (
-                  /* Modo Control Visible (sin precios) */
                   <>
                     <div className="overflow-x-auto">
                       <table className="w-full text-left border-collapse">

@@ -1,3 +1,4 @@
+
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -15,6 +16,9 @@ import {
   RotateCcw,
   CheckCircle2,
   BarChart3,
+  PenTool,
+  Search,
+  ArrowRight,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -28,6 +32,10 @@ import {
 } from 'recharts';
 import { useAuth } from '../context/auth';
 import { reporteService } from '../services/reporteService';
+import { pecosaService } from '../services/pecosaService';
+import { catalogoService } from '../services/catalogoService';
+import { perfilService } from '../services/perfilservice';
+import MiFirmaModal from '../components/modals/mifirmamodal';
 
 const FORMATO_SOLES = new Intl.NumberFormat('es-PE', {
   minimumFractionDigits: 2,
@@ -47,25 +55,20 @@ function calcularRangoPreset(preset) {
   const hoy = new Date();
   const hasta = aFechaLocal(hoy);
 
-  if (preset === 'hoy') {
-    return { desde: hasta, hasta };
-  }
+  if (preset === 'hoy') return { desde: hasta, hasta };
   if (preset === 'semana') {
     const inicio = new Date(hoy);
     inicio.setDate(hoy.getDate() - 6);
     return { desde: aFechaLocal(inicio), hasta };
   }
   if (preset === 'mes') {
-    const inicio = new Date(hoy.getFullYear(), hoy.getMonth(), 1);
-    return { desde: aFechaLocal(inicio), hasta };
+    return { desde: aFechaLocal(new Date(hoy.getFullYear(), hoy.getMonth(), 1)), hasta };
   }
   if (preset === 'trimestre') {
-    const inicio = new Date(hoy.getFullYear(), hoy.getMonth() - 2, 1);
-    return { desde: aFechaLocal(inicio), hasta };
+    return { desde: aFechaLocal(new Date(hoy.getFullYear(), hoy.getMonth() - 2, 1)), hasta };
   }
   if (preset === 'anio') {
-    const inicio = new Date(hoy.getFullYear(), 0, 1);
-    return { desde: aFechaLocal(inicio), hasta };
+    return { desde: aFechaLocal(new Date(hoy.getFullYear(), 0, 1)), hasta };
   }
   return { desde: aFechaLocal(new Date(hoy.getFullYear(), hoy.getMonth() - 5, 1)), hasta };
 }
@@ -79,23 +82,55 @@ const PRESETS = [
   { id: 'personalizado', label: 'Rango' },
 ];
 
+const BADGE_PECOSA = {
+  PENDIENTE_FIRMAS: { texto: 'En firmas', clase: 'bg-amber-100 text-amber-800' },
+  APROBADA: { texto: 'Aprobada', clase: 'bg-blue-100 text-blue-800' },
+  DESPACHADA: { texto: 'Despachada', clase: 'bg-emerald-100 text-emerald-800' },
+  RECHAZADA: { texto: 'Rechazada', clase: 'bg-red-100 text-red-800' },
+};
+
 export default function DashboardView() {
   const { usuario } = useAuth();
   const navigate = useNavigate();
+
+  const rolInicial = (usuario?.rol || 'SOLICITANTE').toUpperCase();
+  const esSolicitanteInicial = rolInicial === 'SOLICITANTE';
 
   const rangoInicial = useMemo(() => calcularRangoPreset('mes'), []);
   const [preset, setPreset] = useState('mes');
   const [desde, setDesde] = useState(rangoInicial.desde);
   const [hasta, setHasta] = useState(rangoInicial.hasta);
-  const [turno, setTurno] = useState('TODOS');
   const [codigoCuenta, setCodigoCuenta] = useState('TODAS');
   const [tipoMovimiento, setTipoMovimiento] = useState('TODOS');
   const [diasVencimiento, setDiasVencimiento] = useState(30);
   const [verTodasCuentas, setVerTodasCuentas] = useState(false);
 
+  // Datos exclusivos para el panel amigable del Solicitante + firma
+  const [miFirma, setMiFirma] = useState(null);
+  const [modalFirmaAbierto, setModalFirmaAbierto] = useState(false);
+  const [misPecosas, setMisPecosas] = useState([]);
+  const [catalogoRapido, setCatalogoRapido] = useState([]);
+  const [busquedaRapida, setBusquedaRapida] = useState('');
+
   const [resumen, setResumen] = useState(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    perfilService
+        .obtenerMiFirma()
+        .then((data) => setMiFirma(data))
+        .catch(() => {});
+
+    if (esSolicitanteInicial) {
+      Promise.all([pecosaService.listar(), catalogoService.listarProductos(true)])
+          .then(([pecs, prods]) => {
+            setMisPecosas(pecs);
+            setCatalogoRapido(prods);
+          })
+          .catch(() => {});
+    }
+  }, [esSolicitanteInicial]);
 
   useEffect(() => {
     let cancelado = false;
@@ -106,7 +141,6 @@ export default function DashboardView() {
         .obtenerDashboard({
           desde,
           hasta,
-          turno,
           codigoCuenta,
           tipoMovimiento,
           diasVencimiento,
@@ -126,7 +160,7 @@ export default function DashboardView() {
     return () => {
       cancelado = true;
     };
-  }, [desde, hasta, turno, codigoCuenta, tipoMovimiento, diasVencimiento]);
+  }, [desde, hasta, codigoCuenta, tipoMovimiento, diasVencimiento]);
 
   const seleccionarPreset = (nuevoPreset) => {
     setPreset(nuevoPreset);
@@ -142,19 +176,18 @@ export default function DashboardView() {
     setPreset('mes');
     setDesde(r.desde);
     setHasta(r.hasta);
-    setTurno('TODOS');
     setCodigoCuenta('TODAS');
     setTipoMovimiento('TODOS');
     setDiasVencimiento(30);
   };
 
-  const rol = (resumen?.rol || usuario?.rol || 'SOLICITANTE').toUpperCase();
+  const rol = (resumen?.rol || rolInicial).toUpperCase();
   const esSolicitante = rol === 'SOLICITANTE';
   const gestionaAlmacen = rol === 'ADMIN' || rol === 'ALMACENERO';
+  const esAbastecimiento = rol === 'ABASTECIMIENTO';
 
   const hayFiltrosActivos =
       preset !== 'mes' ||
-      turno !== 'TODOS' ||
       codigoCuenta !== 'TODAS' ||
       tipoMovimiento !== 'TODOS' ||
       diasVencimiento !== 30;
@@ -167,6 +200,19 @@ export default function DashboardView() {
   const cuentasLista = resumen?.distribucionCuentas || [];
   const cuentasVisibles = verTodasCuentas ? cuentasLista : cuentasLista.slice(0, 6);
 
+  const catalogoVisibleSolicitante = useMemo(() => {
+    const q = busquedaRapida.trim().toLowerCase();
+    const filtrados = catalogoRapido.filter((p) => {
+      if (!q) return Number(p.stockGeneral || 0) > 0;
+      return (
+          (p.nombre || '').toLowerCase().includes(q) ||
+          (p.codigoInterno || '').toLowerCase().includes(q) ||
+          (p.nombreCategoria || '').toLowerCase().includes(q)
+      );
+    });
+    return filtrados.slice(0, 7);
+  }, [catalogoRapido, busquedaRapida]);
+
   const subtituloGrafico =
       resumen?.granularidad === 'HORA'
           ? 'Distribución por hora del día seleccionado'
@@ -176,7 +222,7 @@ export default function DashboardView() {
 
   return (
       <div className="space-y-5 min-w-0">
-        {/* Cabecera simple y directa */}
+        {/* Cabecera adaptada al rol */}
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div>
             <h2 className="text-3xl font-bold text-[#064c32]">
@@ -186,157 +232,167 @@ export default function DashboardView() {
             </h2>
             <p className="text-base text-slate-600 mt-0.5">
               {esSolicitante
-                  ? 'Seguimiento de tus solicitudes PECOSA y disponibilidad de bienes.'
-                  : 'Resumen valorizado PEPS del Almacén Central · IESTP Cañete.'}
+                  ? 'Consulta el catálogo disponible, solicita tus PECOSAs y gestiona tu firma digital.'
+                  : esAbastecimiento
+                      ? 'Control de compras, stock crítico y aprobación de PECOSAs · IESTP Cañete.'
+                      : 'Resumen valorizado PEPS del Almacén Central · IESTP Cañete.'}
             </p>
           </div>
 
           <div className="flex flex-wrap gap-2.5">
-            {gestionaAlmacen && (
-                <button
-                    type="button"
-                    onClick={() => navigate('/movimientos')}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#064c32] hover:bg-[#053b27] text-white text-base font-semibold cursor-pointer"
-                >
-                  <Plus className="w-5 h-5" /> Nueva Entrada (NEA)
-                </button>
-            )}
             <button
                 type="button"
-                onClick={() => navigate('/solicitudes')}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-base font-semibold cursor-pointer"
+                onClick={() => setModalFirmaAbierto(true)}
+                className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-base font-semibold cursor-pointer ${
+                    miFirma?.tieneFirma
+                        ? 'bg-emerald-50 border border-emerald-300 text-[#064c32] hover:bg-emerald-100'
+                        : 'bg-amber-100 border border-amber-300 text-amber-900 hover:bg-amber-200'
+                }`}
             >
-              <FileSignature className="w-5 h-5 text-[#064c32]" />
-              {esSolicitante
-                  ? `Mis PECOSAs (${resumen?.pecosasEnProcesoTotal ?? 0})`
-                  : `Por Firmar / Despachar (${resumen?.pecosasPendientesAccion ?? 0})`}
+              <PenTool className="w-5 h-5" />
+              {miFirma?.tieneFirma ? 'Mi Firma' : 'Subir Mi Firma'}
             </button>
-          </div>
-        </div>
 
-        {/* Barra de filtros unificada */}
-        <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-sm font-bold text-slate-700">
-              <SlidersHorizontal className="w-4 h-4 text-[#064c32]" />
-              <span>Filtros</span>
-            </div>
-
-            {/* Presets rápidos de período */}
-            <div className="flex flex-wrap gap-1.5">
-              {PRESETS.map((p) => (
-                  <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => seleccionarPreset(p.id)}
-                      className={`px-3 py-1.5 rounded-lg text-sm font-semibold transition-colors cursor-pointer ${
-                          preset === p.id
-                              ? 'bg-[#064c32] text-white'
-                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                      }`}
-                  >
-                    {p.label}
-                  </button>
-              ))}
-            </div>
-
-            {hayFiltrosActivos && (
+            {esSolicitante ? (
                 <button
                     type="button"
-                    onClick={reiniciarFiltros}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                    onClick={() => navigate('/solicitudes', { state: { tabInicial: 'nueva' } })}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#064c32] hover:bg-[#053b27] text-white text-base font-semibold cursor-pointer"
                 >
-                  <RotateCcw className="w-4 h-4" /> Restablecer
+                  <Plus className="w-5 h-5" /> Nueva Solicitud PECOSA
                 </button>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-1">
-            {preset === 'personalizado' && (
+            ) : (
                 <>
-                  <div className="min-w-0">
-                    <label className="block text-xs font-semibold text-slate-500 mb-1">Desde</label>
-                    <input
-                        type="date"
-                        value={desde}
-                        onChange={(e) => setDesde(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
-                    />
-                  </div>
-                  <div className="min-w-0">
-                    <label className="block text-xs font-semibold text-slate-500 mb-1">Hasta</label>
-                    <input
-                        type="date"
-                        value={hasta}
-                        onChange={(e) => setHasta(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
-                    />
-                  </div>
-                </>
-            )}
-
-            <div className="min-w-0">
-              <label className="block text-xs font-semibold text-slate-500 mb-1">Turno</label>
-              <select
-                  value={turno}
-                  onChange={(e) => setTurno(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
-              >
-                <option value="TODOS">Todos los turnos</option>
-                <option value="MANANA">Mañana (07:00 – 13:00)</option>
-                <option value="TARDE">Tarde (13:00 – 19:00)</option>
-                <option value="NOCHE">Noche (19:00 – 07:00)</option>
-              </select>
-            </div>
-
-            {!esSolicitante && (
-                <>
-                  <div className="min-w-0 lg:col-span-2">
-                    <label className="block text-xs font-semibold text-slate-500 mb-1">Cuenta Contable</label>
-                    <select
-                        value={codigoCuenta}
-                        onChange={(e) => setCodigoCuenta(e.target.value)}
-                        className="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
-                    >
-                      <option value="TODAS">Todas las cuentas ({resumen?.cuentasDisponibles?.length || 0})</option>
-                      {(resumen?.cuentasDisponibles || []).map((c) => (
-                          <option key={c.codigo} value={c.codigo}>
-                            {c.codigo} — {c.nombre}
-                          </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="min-w-0">
-                    <label className="block text-xs font-semibold text-slate-500 mb-1">Movimientos</label>
-                    <select
-                        value={tipoMovimiento}
-                        onChange={(e) => setTipoMovimiento(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
-                    >
-                      <option value="TODOS">Ingresos y Salidas</option>
-                      <option value="ENTRADAS">Solo Ingresos (NEA)</option>
-                      <option value="SALIDAS">Solo Salidas (PECOSA)</option>
-                    </select>
-                  </div>
-
-                  <div className="min-w-0">
-                    <label className="block text-xs font-semibold text-slate-500 mb-1">Alerta Vencimiento</label>
-                    <select
-                        value={diasVencimiento}
-                        onChange={(e) => setDiasVencimiento(Number(e.target.value))}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
-                    >
-                      <option value={15}>Próximos 15 días</option>
-                      <option value={30}>Próximos 30 días</option>
-                      <option value={60}>Próximos 60 días</option>
-                      <option value={90}>Próximos 90 días</option>
-                    </select>
-                  </div>
+                  {gestionaAlmacen && (
+                      <button
+                          type="button"
+                          onClick={() => navigate('/movimientos')}
+                          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#064c32] hover:bg-[#053b27] text-white text-base font-semibold cursor-pointer"
+                      >
+                        <Plus className="w-5 h-5" /> Nueva Entrada (NEA)
+                      </button>
+                  )}
+                  <button
+                      type="button"
+                      onClick={() => navigate('/solicitudes')}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-base font-semibold cursor-pointer"
+                  >
+                    <FileSignature className="w-5 h-5 text-[#064c32]" />
+                    {esAbastecimiento
+                        ? `Por Firmar (${resumen?.pecosasPendientesAccion ?? 0})`
+                        : `Por Firmar / Despachar (${resumen?.pecosasPendientesAccion ?? 0})`}
+                  </button>
                 </>
             )}
           </div>
         </div>
+
+        {/* Barra de filtros solo para perfiles de Almacén / Admin / Abastecimiento */}
+        {!esSolicitante && (
+            <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-sm font-bold text-slate-700">
+                  <SlidersHorizontal className="w-4 h-4 text-[#064c32]" />
+                  <span>Filtros</span>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {PRESETS.map((p) => (
+                      <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => seleccionarPreset(p.id)}
+                          className={`px-3 py-1.5 rounded-lg text-sm font-semibold transition-colors cursor-pointer ${
+                              preset === p.id
+                                  ? 'bg-[#064c32] text-white'
+                                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                          }`}
+                      >
+                        {p.label}
+                      </button>
+                  ))}
+                </div>
+
+                {hayFiltrosActivos && (
+                    <button
+                        type="button"
+                        onClick={reiniciarFiltros}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                    >
+                      <RotateCcw className="w-4 h-4" /> Restablecer
+                    </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+                {preset === 'personalizado' && (
+                    <>
+                      <div className="min-w-0">
+                        <label className="block text-xs font-semibold text-slate-500 mb-1">Desde</label>
+                        <input
+                            type="date"
+                            value={desde}
+                            onChange={(e) => setDesde(e.target.value)}
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
+                        />
+                      </div>
+                      <div className="min-w-0">
+                        <label className="block text-xs font-semibold text-slate-500 mb-1">Hasta</label>
+                        <input
+                            type="date"
+                            value={hasta}
+                            onChange={(e) => setHasta(e.target.value)}
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
+                        />
+                      </div>
+                    </>
+                )}
+
+                <div className="min-w-0 lg:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">Cuenta Contable</label>
+                  <select
+                      value={codigoCuenta}
+                      onChange={(e) => setCodigoCuenta(e.target.value)}
+                      className="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
+                  >
+                    <option value="TODAS">Todas las cuentas ({resumen?.cuentasDisponibles?.length || 0})</option>
+                    {(resumen?.cuentasDisponibles || []).map((c) => (
+                        <option key={c.codigo} value={c.codigo}>
+                          {c.codigo} — {c.nombre}
+                        </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="min-w-0">
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">Movimientos</label>
+                  <select
+                      value={tipoMovimiento}
+                      onChange={(e) => setTipoMovimiento(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
+                  >
+                    <option value="TODOS">Ingresos y Salidas</option>
+                    <option value="ENTRADAS">Solo Ingresos (NEA)</option>
+                    <option value="SALIDAS">Solo Salidas (PECOSA)</option>
+                  </select>
+                </div>
+
+                <div className="min-w-0">
+                  <label className="block text-xs font-semibold text-slate-500 mb-1">Alerta Vencimiento</label>
+                  <select
+                      value={diasVencimiento}
+                      onChange={(e) => setDiasVencimiento(Number(e.target.value))}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white"
+                  >
+                    <option value={15}>Próximos 15 días</option>
+                    <option value={30}>Próximos 30 días</option>
+                    <option value={60}>Próximos 60 días</option>
+                    <option value={90}>Próximos 90 días</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+        )}
 
         {error && (
             <div className="flex items-center gap-3 p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 text-base">
@@ -350,42 +406,161 @@ export default function DashboardView() {
               Cargando indicadores...
             </div>
         ) : esSolicitante ? (
-            /* Vista simplificada para Áreas Solicitantes */
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <button
-                  type="button"
-                  onClick={() => navigate('/solicitudes')}
-                  className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm text-left hover:border-[#064c32] transition-colors cursor-pointer"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold uppercase text-slate-500">PECOSAs en Proceso</span>
-                  <FileSignature className="w-6 h-6 text-amber-600" />
-                </div>
-                <p className="text-3xl font-bold text-slate-900 mt-2">{resumen?.pecosasEnProcesoTotal ?? 0}</p>
-                <p className="text-sm text-emerald-700 font-medium mt-1">Ver estado de firmas →</p>
-              </button>
+            /* VISTA DEDICADA PARA SOLICITANTES DE ÁREA */
+            <div className="space-y-5">
+              {miFirma && !miFirma.tieneFirma && (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-sm">
+                    <div className="flex items-center gap-2.5">
+                      <PenTool className="w-5 h-5 text-amber-700 shrink-0" />
+                      <span>
+                  <strong>Registra tu firma digital en imagen</strong> para que se estampe automáticamente en tus PECOSAs sin tener que imprimir y firmar manualmente cada vez.
+                </span>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={() => setModalFirmaAbierto(true)}
+                        className="shrink-0 px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white font-semibold cursor-pointer"
+                    >
+                      Registrar Firma
+                    </button>
+                  </div>
+              )}
 
-              <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold uppercase text-slate-500">Despachadas en el Período</span>
-                  <CheckCircle2 className="w-6 h-6 text-emerald-700" />
+              {/* 3 KPIs claros */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <button
+                    type="button"
+                    onClick={() => navigate('/solicitudes')}
+                    className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm text-left hover:border-[#064c32] transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold uppercase text-slate-500">PECOSAs en Proceso</span>
+                    <FileSignature className="w-6 h-6 text-amber-600" />
+                  </div>
+                  <p className="text-3xl font-bold text-slate-900 mt-2">{resumen?.pecosasEnProcesoTotal ?? 0}</p>
+                  <p className="text-sm text-[#064c32] font-semibold mt-1">Ver estado de firmas →</p>
+                </button>
+
+                <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold uppercase text-slate-500">PECOSAs Despachadas (Mes)</span>
+                    <CheckCircle2 className="w-6 h-6 text-emerald-700" />
+                  </div>
+                  <p className="text-3xl font-bold text-[#064c32] mt-2">{resumen?.pecosasDespachadasPeriodo ?? 0}</p>
+                  <p className="text-sm text-slate-500 mt-1">Entregadas por Almacén</p>
                 </div>
-                <p className="text-3xl font-bold text-[#064c32] mt-2">{resumen?.pecosasDespachadasPeriodo ?? 0}</p>
-                <p className="text-sm text-slate-500 mt-1">Atendidas por Almacén</p>
+
+                <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold uppercase text-slate-500">Bienes Activos en Almacén</span>
+                    <Package className="w-6 h-6 text-[#064c32]" />
+                  </div>
+                  <p className="text-3xl font-bold text-slate-900 mt-2">{resumen?.totalProductosActivos ?? 0}</p>
+                  <p className="text-sm text-slate-500 mt-1">Disponibles en catálogo</p>
+                </div>
               </div>
 
-              <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold uppercase text-slate-500">Bienes Activos en Catálogo</span>
-                  <Package className="w-6 h-6 text-[#064c32]" />
+              {/* Panel práctico: Mis últimas PECOSAs + Buscador rápido del catálogo */}
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 items-start">
+                <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                  <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+                    <h3 className="text-lg font-bold text-slate-900">Últimas PECOSAs de {resumen?.nombreArea || usuario?.nombreArea}</h3>
+                    <button
+                        type="button"
+                        onClick={() => navigate('/solicitudes')}
+                        className="inline-flex items-center gap-1 text-sm font-semibold text-[#064c32] hover:underline cursor-pointer"
+                    >
+                      Ver todas <ArrowRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="divide-y divide-slate-200">
+                    {misPecosas.length === 0 ? (
+                        <div className="p-8 text-center text-slate-500">
+                          Todavía no has emitido solicitudes PECOSA.
+                        </div>
+                    ) : (
+                        misPecosas.slice(0, 5).map((p) => {
+                          const badge = BADGE_PECOSA[p.estado] || { texto: p.estado, clase: 'bg-slate-100 text-slate-700' };
+                          const firmadas = p.firmas.filter((f) => f.estado === 'FIRMADO').length;
+                          return (
+                              <div
+                                  key={p.idPecosa}
+                                  onClick={() => navigate('/solicitudes')}
+                                  className="p-4 hover:bg-slate-50 flex items-center justify-between gap-3 cursor-pointer"
+                              >
+                                <div>
+                                  <div className="font-mono font-bold text-[#064c32]">{p.numeroPecosa}</div>
+                                  <div className="text-xs text-slate-500 mt-0.5">
+                                    {p.detalles.length} bien(es) · {firmadas} de 4 firmas completas
+                                  </div>
+                                </div>
+                                <span className={`px-3 py-1 rounded-full text-xs font-semibold ${badge.clase}`}>
+                          {badge.texto}
+                        </span>
+                              </div>
+                          );
+                        })
+                    )}
+                  </div>
                 </div>
-                <p className="text-3xl font-bold text-slate-900 mt-2">{resumen?.totalProductosActivos ?? 0}</p>
-                <p className="text-sm text-slate-500 mt-1">Disponibles para solicitar</p>
+
+                <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                  <div className="p-5 border-b border-slate-200 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-lg font-bold text-slate-900">Consulta Rápida de Stock</h3>
+                      <button
+                          type="button"
+                          onClick={() => navigate('/solicitudes', { state: { tabInicial: 'nueva' } })}
+                          className="text-sm font-semibold text-[#064c32] hover:underline cursor-pointer"
+                      >
+                        Pedir bienes →
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                      <input
+                          type="text"
+                          placeholder="Escribe para ver si hay stock (ej. papel, lapicero, tinta)..."
+                          value={busquedaRapida}
+                          onChange={(e) => setBusquedaRapida(e.target.value)}
+                          className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#064c32]"
+                      />
+                    </div>
+                  </div>
+                  <div className="divide-y divide-slate-200">
+                    {catalogoVisibleSolicitante.length === 0 ? (
+                        <div className="p-6 text-center text-sm text-slate-500">
+                          No se encontraron bienes con "{busquedaRapida}".
+                        </div>
+                    ) : (
+                        catalogoVisibleSolicitante.map((p) => {
+                          const stockNum = Number(p.stockGeneral || 0);
+                          return (
+                              <div key={p.idProducto} className="px-5 py-3 flex items-center justify-between gap-3">
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-sm text-slate-900 truncate">{p.nombre}</div>
+                                  <div className="text-xs text-slate-500">
+                                    {p.codigoInterno} · {p.nombreUnidad}
+                                  </div>
+                                </div>
+                                <span
+                                    className={`px-2.5 py-1 rounded-lg text-xs font-bold shrink-0 ${
+                                        stockNum > 0 ? 'bg-emerald-50 text-[#064c32]' : 'bg-red-50 text-red-700'
+                                    }`}
+                                >
+                          {stockNum > 0 ? `${stockNum.toFixed(2)} ${p.abreviaturaUnidad || ''}` : 'Agotado'}
+                        </span>
+                              </div>
+                          );
+                        })
+                    )}
+                  </div>
+                </div>
               </div>
             </div>
         ) : (
+            /* VISTA DE ALMACÉN / ADMIN / ABASTECIMIENTO */
             <>
-              {/* 4 KPIs principales limpios */}
               <div className={`grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 ${cargando ? 'opacity-60' : ''}`}>
                 <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
                   <div className="flex items-center justify-between">
@@ -426,7 +601,7 @@ export default function DashboardView() {
 
                 <button
                     type="button"
-                    onClick={() => navigate('/reportes')}
+                    onClick={() => navigate('/reportes', { state: { tipoInicial: 'critico' } })}
                     className="bg-white rounded-2xl p-5 border border-slate-200 hover:border-red-300 shadow-sm text-left transition-colors cursor-pointer"
                 >
                   <div className="flex items-center justify-between">
@@ -442,7 +617,6 @@ export default function DashboardView() {
                 </button>
               </div>
 
-              {/* Franja compacta de alertas rápidas */}
               <div className="bg-white rounded-2xl px-5 py-3.5 border border-slate-200 shadow-sm flex flex-wrap items-center gap-3 text-sm">
                 <span className="font-bold text-slate-600 mr-1">Accesos rápidos:</span>
 
@@ -466,7 +640,7 @@ export default function DashboardView() {
 
                 <button
                     type="button"
-                    onClick={() => navigate('/reportes')}
+                    onClick={() => navigate('/reportes', { state: { tipoInicial: 'critico' } })}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 text-slate-700 font-semibold hover:bg-slate-200 cursor-pointer"
                 >
                   <PackageX className="w-4 h-4 text-slate-500" />
@@ -480,7 +654,6 @@ export default function DashboardView() {
                 )}
               </div>
 
-              {/* Gráficos y Top Cuentas Contables */}
               <div className="grid grid-cols-1 xl:grid-cols-3 gap-5 items-start">
                 <div className="xl:col-span-2 bg-white rounded-2xl p-6 border border-slate-200 shadow-sm">
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
@@ -587,6 +760,13 @@ export default function DashboardView() {
               </div>
             </>
         )}
+
+        {/* Modal de Firma Digital */}
+        <MiFirmaModal
+            abierto={modalFirmaAbierto}
+            onCerrar={() => setModalFirmaAbierto(false)}
+            onActualizada={(nueva) => setMiFirma(nueva)}
+        />
       </div>
   );
 }
